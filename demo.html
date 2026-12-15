@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K2 Plus CFS Card — Fluidd Preview & Test Harness</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #1e1e20;
+      color: rgba(255, 255, 255, 0.9);
+    }
+    .v-application.theme--light {
+      background: #f0f2f5;
+      color: rgba(0, 0, 0, 0.87);
+    }
+    .demo-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 18px;
+      background: #141416;
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+      font-size: 13px;
+    }
+    .v-application.theme--light .demo-toolbar {
+      background: #ffffff;
+      border-bottom-color: rgba(0,0,0,0.12);
+    }
+    .demo-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .demo-btn {
+      padding: 5px 10px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.22);
+      background: #28282b;
+      color: inherit;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .v-application.theme--light .demo-btn {
+      background: #f5f5f5;
+      border-color: rgba(0,0,0,0.2);
+    }
+    .demo-btn.active {
+      background: #2196f3;
+      border-color: #2196f3;
+      color: #fff;
+    }
+    .v-main__wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+    .container--fluid > .row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .container--fluid > .row {
+        grid-template-columns: 1fr;
+      }
+    }
+    .v-card.collapsable-card {
+      background: #28282b;
+      border-radius: 4px;
+      padding: 14px;
+      margin-bottom: 16px;
+      box-shadow: 0 3px 1px -2px rgba(0,0,0,.2), 0 2px 2px 0 rgba(0,0,0,.14), 0 1px 5px 0 rgba(0,0,0,.12);
+    }
+    .v-application.theme--light .v-card.collapsable-card {
+      background: #ffffff;
+    }
+    .mock-card-title {
+      font-size: 15px;
+      font-weight: 500;
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(128,128,128,0.2);
+    }
+    .gcode-log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      background: rgba(0,0,0,0.3);
+      border-radius: 4px;
+      padding: 10px;
+      min-height: 110px;
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    .v-application.theme--light .gcode-log {
+      background: #f4f4f6;
+    }
+  </style>
+</head>
+<body>
+  <div id="app" class="v-application theme--dark">
+    <div class="demo-toolbar">
+      <strong>Fluidd Dashboard Preview — K2 Plus CFS Card</strong>
+      <div class="demo-controls">
+        <button class="demo-btn active" id="btn-user-dump">Your JSON Dump (1 CFS)</button>
+        <button class="demo-btn" id="btn-dual-cfs">Simulated 2× CFS + RFID</button>
+        <button class="demo-btn" id="btn-printing">Toggle Printing Lock</button>
+        <button class="demo-btn" id="btn-theme">Toggle Dark / Light</button>
+      </div>
+    </div>
+
+    <main class="v-main">
+      <div class="v-main__wrap">
+        <div class="container container--fluid">
+          <div class="row">
+            <div class="col col-md-6">
+              <!-- cfs-card.js mounts here by default (Left column) -->
+              <div class="v-card collapsable-card">
+                <div class="mock-card-title">Toolhead (Mock Fluidd Card)</div>
+                <div style="opacity:0.65;font-size:13px;">X: 175.0 &nbsp; Y: 175.0 &nbsp; Z: 10.0 &nbsp;|&nbsp; Extruder: 220°C / 220°C</div>
+              </div>
+            </div>
+            <div class="col col-md-6">
+              <div class="v-card collapsable-card">
+                <div class="mock-card-title">Console — Simulated G-code Sent by CFS Card</div>
+                <div id="gcode-log" class="gcode-log">Click Load, Unload, Scan RFID, Auto-Refill, or Clear Error to inspect the exact K2 Plus G-code sent to Moonraker.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // Exact JSON dump provided by the user
+    const USER_DUMP = {
+      "result": {
+        "eventtime": 2401.886674311,
+        "status": {
+          "box": {
+            "filament": 1,
+            "state": "connect",
+            "auto_refill": 1,
+            "enable": 1,
+            "filament_useup": 0,
+            "same_material": [
+              ["000003", "0000000", ["T1B"], "PETG"],
+              ["000001", "0ffffff", ["T1C"], "PLA"]
+            ],
+            "map": {
+              "T1A": "T1A", "T1B": "T1B", "T1C": "T1C", "T1D": "T1D",
+              "T2A": "T1B", "T2B": "T2B", "T2C": "T2C", "T2D": "T2D",
+              "T3A": "T3A", "T3B": "T3B", "T3C": "T3C", "T3D": "T3D",
+              "T4A": "T4A", "T4B": "T4B", "T4C": "T4C", "T4D": "T4D"
+            },
+            "T1": {
+              "state": "connect",
+              "filament": "B",
+              "temperature": "20",
+              "dry_and_humidity": "39",
+              "filament_detected": "None",
+              "measuring_wheel": -4044.896484375,
+              "version": "1.5.3",
+              "sn": "50000200405L524JUHP",
+              "mode": "2",
+              "vender": ["none", "unknown", "unknown", "none"],
+              "remain_len": ["0", "0", "0", "0"],
+              "color_value": ["-1", "0000000", "0ffffff", "-1"],
+              "material_type": ["-1", "000003", "000001", "-1"],
+              "uuid": [129, 51, 48, 2, 12, 51, 185, 2, 78, 53, 55, 55],
+              "change_color_num": [-1, "0", -1, -1],
+              "type": "CFS",
+              "slot_rfid_scrap": "0"
+            },
+            "T2": { "state": "None", "filament": "None", "temperature": "None", "dry_and_humidity": "None", "filament_detected": "None", "measuring_wheel": "None", "version": "-1", "sn": "-1", "mode": "-1", "vender": ["-1", "-1", "-1", "-1"], "remain_len": ["-1", "-1", "-1", "-1"], "color_value": ["-1", "-1", "-1", "-1"], "material_type": ["-1", "-1", "-1", "-1"], "uuid": "None", "change_color_num": [-1, -1, -1, -1], "type": "None", "slot_rfid_scrap": "None" },
+            "T3": { "state": "None", "filament": "None", "temperature": "None", "dry_and_humidity": "None", "filament_detected": "None", "measuring_wheel": "None", "version": "-1", "sn": "-1", "mode": "-1", "vender": ["-1", "-1", "-1", "-1"], "remain_len": ["-1", "-1", "-1", "-1"], "color_value": ["-1", "-1", "-1", "-1"], "material_type": ["-1", "-1", "-1", "-1"], "uuid": "None", "change_color_num": [-1, -1, -1, -1], "type": "None", "slot_rfid_scrap": "None" },
+            "T4": { "state": "None", "filament": "None", "temperature": "None", "dry_and_humidity": "None", "filament_detected": "None", "measuring_wheel": "None", "version": "-1", "sn": "-1", "mode": "-1", "vender": ["-1", "-1", "-1", "-1"], "remain_len": ["-1", "-1", "-1", "-1"], "color_value": ["-1", "-1", "-1", "-1"], "material_type": ["-1", "-1", "-1", "-1"], "uuid": "None", "change_color_num": [-1, -1, -1, -1], "type": "None", "slot_rfid_scrap": "None" }
+          }
+        }
+      }
+    };
+
+    const DUAL_DUMP = JSON.parse(JSON.stringify(USER_DUMP));
+    DUAL_DUMP.result.status.box.T2 = {
+      state: "connect",
+      filament: "None",
+      temperature: "23",
+      dry_and_humidity: "24",
+      measuring_wheel: 120.5,
+      version: "1.5.3",
+      sn: "50000200405L524XXXX",
+      mode: "2",
+      vender: ["Creality", "Creality", "unknown", "none"],
+      remain_len: ["78", "42", "0", "0"],
+      color_value: ["0e53935", "01e88e5", "0fdd835", "-1"],
+      material_type: ["01001", "09001", "000004", "-1"],
+      type: "CFS"
+    };
+
+    let activeData = JSON.parse(JSON.stringify(USER_DUMP));
+    let mockPrintState = 'standby';
+
+    function appendLog(text) {
+      const el = document.getElementById('gcode-log');
+      const ts = new Date().toLocaleTimeString();
+      el.textContent = '[' + ts + '] ' + text + '\n\n' + el.textContent;
+    }
+
+    window.__K2_CFS_MOCK__ = {
+      async getGcodeHelp() {
+        return {
+          BOX_QUIT_MATERIAL: 'Unload CFS material',
+          BOX_GO_TO_EXTRUDE_POS: 'Park at waste chute',
+          BOX_MOVE_TO_SAFE_POS: 'Return to safe pos',
+          CR_BOX_PRE_OPT: 'CFS pre-op',
+          CR_BOX_EXTRUDE: 'CFS extrude TNN',
+          CR_BOX_WASTE: 'CFS waste check',
+          CR_BOX_FLUSH: 'CFS flush TNN',
+          CR_BOX_END_OPT: 'CFS end-op',
+          CR_BOX_CUT: 'CFS cut',
+          CR_BOX_RETRUDE: 'CFS retrude',
+          BOX_INFO_REFRESH: 'Refresh CFS RFID',
+          BOX_ENABLE_AUTO_REFILL: 'Toggle auto refill',
+          BOX_ERROR_CLEAR: 'Clear CFS error'
+        };
+      },
+      async queryBox() {
+        const clone = JSON.parse(JSON.stringify(activeData));
+        clone.result.status.print_stats = { state: mockPrintState };
+        clone.result.status.extruder = { temperature: 220.4, target: 220 };
+        return clone;
+      },
+      async runGcode(script, label) {
+        appendLog(label + ':\n' + script);
+        const box = activeData.result.status.box;
+        if (script.includes('BOX_ENABLE_AUTO_REFILL')) {
+          box.auto_refill = script.includes('ENABLE=1') ? 1 : 0;
+        } else if (script.includes('CR_BOX_EXTRUDE TNN=')) {
+          const m = script.match(/CR_BOX_EXTRUDE TNN=(T[1-4])([A-D])/);
+          if (m) {
+            ['T1', 'T2', 'T3', 'T4'].forEach((u) => { if (box[u]) box[u].filament = 'None'; });
+            box[m[1]].filament = m[2];
+          }
+        } else if (script.includes('BOX_QUIT_MATERIAL')) {
+          ['T1', 'T2', 'T3', 'T4'].forEach((u) => { if (box[u]) box[u].filament = 'None'; });
+        }
+      }
+    };
+
+    document.getElementById('btn-user-dump').onclick = function () {
+      activeData = JSON.parse(JSON.stringify(USER_DUMP));
+      this.classList.add('active');
+      document.getElementById('btn-dual-cfs').classList.remove('active');
+      document.querySelector('[data-action="poll-now"]')?.click();
+    };
+    document.getElementById('btn-dual-cfs').onclick = function () {
+      activeData = JSON.parse(JSON.stringify(DUAL_DUMP));
+      this.classList.add('active');
+      document.getElementById('btn-user-dump').classList.remove('active');
+      document.querySelector('[data-action="poll-now"]')?.click();
+    };
+    document.getElementById('btn-printing').onclick = function () {
+      mockPrintState = mockPrintState === 'printing' ? 'standby' : 'printing';
+      this.classList.toggle('active', mockPrintState === 'printing');
+      document.querySelector('[data-action="poll-now"]')?.click();
+    };
+    document.getElementById('btn-theme').onclick = function () {
+      const app = document.getElementById('app');
+      const light = app.classList.toggle('theme--light');
+      app.classList.toggle('theme--dark', !light);
+    };
+  </script>
+  <script src="./cfs-card.js"></script>
+</body>
+</html>
