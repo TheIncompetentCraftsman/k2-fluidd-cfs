@@ -179,6 +179,15 @@
   let mountDebounceTimer = null;
   let lastThemeDark = null;
 
+  let lastCfsHtml = '';
+  let lastAiHtml = '';
+  let cfsPointerBusy = false;
+  let aiPointerBusy = false;
+  let cfsRenderDeferred = false;
+  let aiRenderDeferred = false;
+  let cfsPointerTimer = null;
+  let aiPointerTimer = null;
+
   // =========================================================================
   // Helpers
   // =========================================================================
@@ -758,7 +767,7 @@
     for (let i = 0; i < candidates.length; i++) {
       const base = candidates[i];
       try {
-        const res = await fetch(base + '/printer/objects/query?box&print_stats&extruder', { cache: 'no-store' });
+        const res = await fetch(base + '/printer/objects/query?box&print_stats', { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
           if (data && data.result && data.result.status) {
@@ -825,22 +834,24 @@
   function applyMoonrakerStatus(payload) {
     if (!payload) return;
     const status = payload.status || payload;
+    let changed = false;
     if (status.box && typeof status.box === 'object') {
       state.box = deepMergeBox(state.box, status.box);
       state.lastUpdated = Date.now();
       state.error = null;
       state.loading = false;
-    } else if (state.box === null && !state.boxsInfo) {
+      changed = true;
+    } else if (state.box === null && !state.boxsInfo && state.loading) {
       state.loading = false;
+      changed = true;
     }
     if (status.print_stats && typeof status.print_stats.state === 'string') {
-      state.printState = status.print_stats.state;
+      if (state.printState !== status.print_stats.state) {
+        state.printState = status.print_stats.state;
+        changed = true;
+      }
     }
-    if (status.extruder) {
-      if (typeof status.extruder.temperature === 'number') state.extruderTemp = status.extruder.temperature;
-      if (typeof status.extruder.target === 'number') state.extruderTarget = status.extruder.target;
-    }
-    renderAll();
+    if (changed) renderAll();
   }
 
   async function pollMoonrakerOnce() {
@@ -858,7 +869,7 @@
     }
     try {
       const base = state.apiBase != null ? state.apiBase : '';
-      const res = await fetch(base + '/printer/objects/query?box&print_stats&extruder', { cache: 'no-store' });
+      const res = await fetch(base + '/printer/objects/query?box&print_stats', { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       if (data && data.result) applyMoonrakerStatus(data.result);
@@ -939,7 +950,7 @@
         JSON.stringify({
           jsonrpc: '2.0',
           method: 'printer.objects.subscribe',
-          params: { objects: { box: null, print_stats: ['state'], extruder: ['temperature', 'target'] } },
+          params: { objects: { box: null, print_stats: ['state'] } },
           id: ++mrRpcId,
         })
       );
@@ -1694,6 +1705,12 @@
     }
 
     html += '</div>';
+    if (html === lastCfsHtml) return;
+    if (cfsPointerBusy) {
+      cfsRenderDeferred = true;
+      return;
+    }
+    lastCfsHtml = html;
     cfsCardEl.innerHTML = html;
   }
 
@@ -1888,6 +1905,12 @@
     }
 
     html += '</div>';
+    if (html === lastAiHtml) return;
+    if (aiPointerBusy) {
+      aiRenderDeferred = true;
+      return;
+    }
+    lastAiHtml = html;
     aiCardEl.innerHTML = html;
   }
 
@@ -2077,9 +2100,54 @@
   // =========================================================================
   // Click Handlers for Both Cards
   // =========================================================================
+  function beginCfsPointer() {
+    cfsPointerBusy = true;
+    clearTimeout(cfsPointerTimer);
+    cfsPointerTimer = setTimeout(releaseCfsPointer, 1500);
+  }
+  function scheduleReleaseCfsPointer() {
+    if (!cfsPointerBusy) return;
+    clearTimeout(cfsPointerTimer);
+    cfsPointerTimer = setTimeout(releaseCfsPointer, 60);
+  }
+  function releaseCfsPointer() {
+    clearTimeout(cfsPointerTimer);
+    cfsPointerBusy = false;
+    if (cfsRenderDeferred) {
+      cfsRenderDeferred = false;
+      renderCfsCard();
+    }
+  }
+
+  function beginAiPointer() {
+    aiPointerBusy = true;
+    clearTimeout(aiPointerTimer);
+    aiPointerTimer = setTimeout(releaseAiPointer, 1500);
+  }
+  function scheduleReleaseAiPointer() {
+    if (!aiPointerBusy) return;
+    clearTimeout(aiPointerTimer);
+    aiPointerTimer = setTimeout(releaseAiPointer, 60);
+  }
+  function releaseAiPointer() {
+    clearTimeout(aiPointerTimer);
+    aiPointerBusy = false;
+    if (aiRenderDeferred) {
+      aiRenderDeferred = false;
+      renderAiCard();
+    }
+  }
+
   function handleCfsClick(ev) {
+    clearTimeout(cfsPointerTimer);
+    cfsPointerBusy = false;
+    const hadDeferred = cfsRenderDeferred;
+    cfsRenderDeferred = false;
     const btn = ev.target.closest('[data-action]');
-    if (!btn || btn.disabled) return;
+    if (!btn || btn.disabled) {
+      if (hadDeferred) renderCfsCard();
+      return;
+    }
     const action = btn.getAttribute('data-action');
     const units = buildUnifiedUnits().filter(function (u) { return u.connected; });
     const activeUnit = units.find(function (u) { return !!u.activeSlotId; });
@@ -2199,11 +2267,19 @@
         sendGcode(CONFIG.macros.clearError || 'BOX_ERROR_CLEAR', 'Clear CFS Error');
         break;
     }
+    if (hadDeferred) renderCfsCard();
   }
 
   function handleAiClick(ev) {
+    clearTimeout(aiPointerTimer);
+    aiPointerBusy = false;
+    const hadDeferred = aiRenderDeferred;
+    aiRenderDeferred = false;
     const btn = ev.target.closest('[data-action]');
-    if (!btn || btn.disabled) return;
+    if (!btn || btn.disabled) {
+      if (hadDeferred) renderAiCard();
+      return;
+    }
     const action = btn.getAttribute('data-action');
 
     switch (action) {
@@ -2252,6 +2328,7 @@
         break;
       }
     }
+    if (hadDeferred) renderAiCard();
   }
 
   // =========================================================================
@@ -2309,13 +2386,19 @@
       cfsCardEl = document.createElement('div');
       cfsCardEl.id = 'k2-cfs-card';
       cfsCardEl.className = 'k2-fluidd-card';
+      cfsCardEl.addEventListener('pointerdown', beginCfsPointer);
+      cfsCardEl.addEventListener('mousedown', beginCfsPointer);
       cfsCardEl.addEventListener('click', handleCfsClick);
+      lastCfsHtml = '';
     }
     if (!aiCardEl) {
       aiCardEl = document.createElement('div');
       aiCardEl.id = 'k2-ai-card';
       aiCardEl.className = 'k2-fluidd-card';
+      aiCardEl.addEventListener('pointerdown', beginAiPointer);
+      aiCardEl.addEventListener('mousedown', beginAiPointer);
       aiCardEl.addEventListener('click', handleAiClick);
+      lastAiHtml = '';
     }
   }
 
@@ -2343,6 +2426,13 @@
   async function init() {
     injectStyles();
     rebuildCatalog();
+
+    window.addEventListener('pointerup', scheduleReleaseCfsPointer);
+    window.addEventListener('pointercancel', scheduleReleaseCfsPointer);
+    window.addEventListener('mouseup', scheduleReleaseCfsPointer);
+    window.addEventListener('pointerup', scheduleReleaseAiPointer);
+    window.addEventListener('pointercancel', scheduleReleaseAiPointer);
+    window.addEventListener('mouseup', scheduleReleaseAiPointer);
 
     window.addEventListener('hashchange', scheduleMount);
     window.addEventListener('popstate', scheduleMount);
