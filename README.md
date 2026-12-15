@@ -10,15 +10,26 @@ Connects directly from your browser to both **Moonraker** (`:4408` / `:7125`) an
 
 ## Quick Install (Directly from GitHub on Your K2 Plus)
 
-1. Enable root SSH on your K2 Plus touchscreen (**Settings → General → Root Account Information**; default login is `root` / `creality_2024`).
-2. SSH into your K2 Plus (`ssh root@<your-k2-ip>`) and run:
+1. Enable root SSH on your K2 Plus touchscreen (**Settings → General → Root Account Information**; note your printer's IP address and confirm root access is enabled).
+2. Connect to your K2 Plus over SSH:
+   - **Windows (using [PuTTY](https://www.putty.org/)):**
+     - Open **PuTTY**
+     - **Host Name (or IP address):** `<your-k2-ip>` *(e.g. `192.168.1.50`)*
+     - **Port:** `22`
+     - **Connection type:** `SSH`
+     - Click **Open** (click **Accept** if prompted about the host key on first connection)
+     - **login as:** `root`
+     - **password:** `creality_2024` *(nothing will appear on screen while typing — press Enter when done)*
+     - *(Tip: right-click inside the PuTTY window to paste the install command below.)*
+   - **macOS / Linux / Windows Terminal:** run `ssh root@<your-k2-ip>` (password: `creality_2024`).
+3. Once logged in, paste and run:
 
 ```sh
 python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh',context=ssl._create_unverified_context()).read().decode())" | sh
 ```
 *(Uses the K2 Plus built-in `python3` because stock BusyBox lacks `curl` and HTTPS-enabled `wget`.)*
 
-3. Open Fluidd (`http://<your-k2-ip>:4408`) and hard-refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`).
+4. Open Fluidd (`http://<your-k2-ip>:4408`) and hard-refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`).
 
 ### Update
 Re-run the exact same install command above — it updates `/usr/share/fluidd/cfs-card.js` in place without duplicating the script tag or overwriting your original `index.html.cfs-bak` backup.
