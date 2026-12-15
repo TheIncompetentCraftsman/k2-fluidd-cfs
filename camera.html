@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K2 Plus Camera</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0e0e10;
+      color: #f1f1f3;
+      font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      user-select: none;
+    }
+    .stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+      background: #000;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: rgba(14, 14, 16, 0.72);
+      transition: opacity 0.2s ease;
+      padding: 16px;
+      text-align: center;
+    }
+    .overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .spinner {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #2196f3;
+      animation: spin 0.9s linear infinite;
+    }
+    .overlay.idle .spinner { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status-text {
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.88);
+    }
+    .status-sub {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.58);
+      max-width: 320px;
+    }
+    .action-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(30, 30, 34, 0.85);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .action-btn:hover {
+      background: rgba(33, 150, 243, 0.88);
+      border-color: #2196f3;
+    }
+    .controls {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      display: flex;
+      gap: 6px;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+      z-index: 4;
+    }
+    .stage:hover .controls,
+    .stage.paused .controls,
+    .stage.error .controls {
+      opacity: 1;
+    }
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(18, 18, 22, 0.72);
+      color: rgba(255, 255, 255, 0.92);
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      backdrop-filter: blur(4px);
+    }
+    .ctrl-btn:hover {
+      background: rgba(33, 150, 243, 0.85);
+      border-color: #2196f3;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage" class="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <div id="overlay" class="overlay">
+      <div class="spinner"></div>
+      <div id="statusText" class="status-text">Connecting to K2 camera...</div>
+      <div id="statusSub" class="status-sub"></div>
+      <button id="overlayBtn" class="action-btn" style="display:none;" type="button">Reconnect</button>
+    </div>
+    <div class="controls">
+      <button id="btnPause" class="ctrl-btn" type="button" title="Pause stream (releases camera slot for Creality Print)">Pause</button>
+      <button id="btnReload" class="ctrl-btn" type="button" title="Reconnect camera stream">Reconnect</button>
+      <button id="btnSnap" class="ctrl-btn" type="button" title="Save PNG snapshot">Snapshot</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var params = new URLSearchParams(window.location.search);
+      var host = params.get('host') || window.location.hostname;
+      var port = params.get('port') || '8000';
+      var endpoint = 'http://' + host + ':' + port + '/call/webrtc_local';
+
+      var stageEl = document.getElementById('stage');
+      var videoEl = document.getElementById('video');
+      var overlayEl = document.getElementById('overlay');
+      var statusTextEl = document.getElementById('statusText');
+      var statusSubEl = document.getElementById('statusSub');
+      var overlayBtn = document.getElementById('overlayBtn');
+      var btnPause = document.getElementById('btnPause');
+      var btnReload = document.getElementById('btnReload');
+      var btnSnap = document.getElementById('btnSnap');
+
+      var pc = null;
+      var connectToken = 0;
+      var retryTimer = null;
+      var disconnectTimer = null;
+      var hideTimer = null;
+      var retryDelayMs = 2000;
+      var userPaused = false;
+      var hiddenPaused = false;
+      var hasFrame = false;
+
+      function setOverlay(mode, text, sub, btnLabel) {
+        stageEl.classList.toggle('paused', mode === 'paused');
+        stageEl.classList.toggle('error', mode === 'error');
+        if (mode === 'live') {
+          overlayEl.classList.add('hidden');
+          return;
+        }
+        overlayEl.classList.remove('hidden');
+        overlayEl.classList.toggle('idle', mode === 'paused' || mode === 'error');
+        statusTextEl.textContent = text || '';
+        statusSubEl.textContent = sub || '';
+        if (btnLabel) {
+          overlayBtn.textContent = btnLabel;
+          overlayBtn.style.display = 'inline-block';
+        } else {
+          overlayBtn.style.display = 'none';
+        }
+      }
+
+      function clearTimers() {
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        if (disconnectTimer) { clearTimeout(disconnectTimer); disconnectTimer = null; }
+      }
+
+      function closePeer() {
+        connectToken++;
+        clearTimers();
+        hasFrame = false;
+        if (pc) {
+          try { pc.ontrack = null; } catch (_) {}
+          try { pc.onicecandidate = null; } catch (_) {}
+          try { pc.oniceconnectionstatechange = null; } catch (_) {}
+          try { pc.onconnectionstatechange = null; } catch (_) {}
+          try { pc.close(); } catch (_) {}
+          pc = null;
+        }
+        if (videoEl.srcObject) {
+          try {
+            videoEl.srcObject.getTracks().forEach(function (t) { t.stop(); });
+          } catch (_) {}
+          videoEl.srcObject = null;
+        }
+      }
+
+      function scheduleReconnect(reason) {
+        if (userPaused || hiddenPaused || document.hidden) return;
+        closePeer();
+        var waitSec = Math.round(retryDelayMs / 1000);
+        setOverlay('connecting', 'Reconnecting in ' + waitSec + 's...', reason || '', 'Retry Now');
+        var delay = retryDelayMs;
+        retryDelayMs = Math.min(Math.round(retryDelayMs * 1.6), 15000);
+        retryTimer = setTimeout(function () {
+          retryTimer = null;
+          startStream();
+        }, delay);
+      }
+
+      function startStream() {
+        if (userPaused || document.hidden) return;
+        closePeer();
+        var myToken = connectToken;
+        setOverlay('connecting', 'Connecting to K2 camera...', '');
+
+        if (typeof RTCPeerConnection === 'undefined') {
+          setOverlay('error', 'WebRTC is not supported in this browser.', '', null);
+          return;
+        }
+
+        var conn;
+        try {
+          conn = new RTCPeerConnection({
+            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+          });
+        } catch (err) {
+          scheduleReconnect('RTCPeerConnection init failed: ' + err.message);
+          return;
+        }
+        pc = conn;
+
+        var offerSent = false;
+        var gatherTimer = null;
+
+        function sendOffer() {
+          if (offerSent || myToken !== connectToken || !conn.localDescription) return;
+          offerSent = true;
+          if (gatherTimer) { clearTimeout(gatherTimer); gatherTimer = null; }
+
+          var payload;
+          try {
+            payload = btoa(JSON.stringify({
+              type: 'offer',
+              sdp: conn.localDescription.sdp
+            }));
+          } catch (err) {
+            scheduleReconnect('Failed to encode SDP offer.');
+            return;
+          }
+
+          var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var fetchTimer = controller ? setTimeout(function () { controller.abort(); }, 8000) : null;
+
+          fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'plain/text' },
+            body: payload,
+            signal: controller ? controller.signal : undefined
+          })
+            .then(function (resp) {
+              if (fetchTimer) clearTimeout(fetchTimer);
+              if (!resp.ok) throw new Error('HTTP ' + resp.status);
+              return resp.text();
+            })
+            .then(function (raw) {
+              if (myToken !== connectToken) return;
+              var trimmed = (raw || '').trim();
+              if (!trimmed) throw new Error('Empty signaling response');
+              var res = JSON.parse(atob(trimmed));
+              if (!res || res.type !== 'answer' || !res.sdp) {
+                throw new Error('Unexpected signaling answer');
+              }
+              return conn.setRemoteDescription(new RTCSessionDescription(res));
+            })
+            .catch(function (err) {
+              if (myToken !== connectToken) return;
+              scheduleReconnect(err && err.message ? err.message : 'Camera signaling failed');
+            });
+        }
+
+        conn.ontrack = function (event) {
+          if (myToken !== connectToken) return;
+          var stream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
+          videoEl.srcObject = stream;
+          videoEl.muted = true;
+          videoEl.playsInline = true;
+          videoEl.play().catch(function () {});
+        };
+
+        conn.onicecandidate = function (event) {
+          if (myToken !== connectToken) return;
+          if (event.candidate === null) {
+            sendOffer();
+          } else if (!gatherTimer) {
+            // Ensure offline LANs without STUN connectivity still proceed quickly
+            gatherTimer = setTimeout(sendOffer, 2000);
+          }
+        };
+
+        conn.oniceconnectionstatechange = function () {
+          if (myToken !== connectToken) return;
+          var st = conn.iceConnectionState;
+          if (st === 'connected' || st === 'completed') {
+            retryDelayMs = 2000;
+            if (disconnectTimer) { clearTimeout(disconnectTimer); disconnectTimer = null; }
+            if (hasFrame) setOverlay('live');
+          } else if (st === 'disconnected') {
+            if (!disconnectTimer) {
+              disconnectTimer = setTimeout(function () {
+                if (myToken === connectToken && conn.iceConnectionState !== 'connected' && conn.iceConnectionState !== 'completed') {
+                  scheduleReconnect('Stream interrupted');
+                }
+              }, 4500);
+            }
+          } else if (st === 'failed' || st === 'closed') {
+            scheduleReconnect('ICE connection ' + st);
+          }
+        };
+
+        try {
+          conn.addTransceiver('video', { direction: 'sendrecv' });
+        } catch (_) {}
+
+        conn.createOffer()
+          .then(function (offer) {
+            if (myToken !== connectToken) return;
+            return conn.setLocalDescription(offer);
+          })
+          .then(function () {
+            if (myToken !== connectToken) return;
+            if (conn.iceGatheringState === 'complete') {
+              sendOffer();
+            } else if (!gatherTimer) {
+              gatherTimer = setTimeout(sendOffer, 2500);
+            }
+          })
+          .catch(function (err) {
+            if (myToken !== connectToken) return;
+            scheduleReconnect(err && err.message ? err.message : 'Offer creation failed');
+          });
+      }
+
+      videoEl.addEventListener('playing', function () {
+        hasFrame = true;
+        retryDelayMs = 2000;
+        setOverlay('live');
+      });
+
+      videoEl.addEventListener('loadeddata', function () {
+        hasFrame = true;
+        retryDelayMs = 2000;
+        setOverlay('live');
+      });
+
+      btnPause.addEventListener('click', function () {
+        userPaused = !userPaused;
+        if (userPaused) {
+          closePeer();
+          btnPause.textContent = 'Resume';
+          setOverlay('paused', 'Camera paused', 'Camera slot released for Creality Print.', 'Resume');
+        } else {
+          btnPause.textContent = 'Pause';
+          retryDelayMs = 2000;
+          startStream();
+        }
+      });
+
+      btnReload.addEventListener('click', function () {
+        userPaused = false;
+        btnPause.textContent = 'Pause';
+        retryDelayMs = 2000;
+        startStream();
+      });
+
+      overlayBtn.addEventListener('click', function () {
+        userPaused = false;
+        btnPause.textContent = 'Pause';
+        retryDelayMs = 2000;
+        startStream();
+      });
+
+      btnSnap.addEventListener('click', function () {
+        if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+        var canvas = document.createElement('canvas');
+        canvas.width = videoEl.videoWidth;
+        canvas.height = videoEl.videoHeight;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+        var a = document.createElement('a');
+        var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        a.download = 'k2-camera-' + stamp + '.png';
+        a.href = canvas.toDataURL('image/png');
+        a.click();
+      });
+
+      // Release WebRTC peer when tab is hidden so Creality Print always has clean access
+      document.addEventListener('visibilitychange', function () {
+        if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+        if (document.hidden) {
+          hideTimer = setTimeout(function () {
+            if (document.hidden && !userPaused) {
+              hiddenPaused = true;
+              closePeer();
+            }
+          }, 2000);
+        } else if (hiddenPaused) {
+          hiddenPaused = false;
+          if (!userPaused) {
+            retryDelayMs = 2000;
+            startStream();
+          }
+        }
+      });
+
+      window.addEventListener('pagehide', closePeer);
+      window.addEventListener('beforeunload', closePeer);
+
+      if (!document.hidden) {
+        startStream();
+      } else {
+        hiddenPaused = true;
+      }
+    })();
+  </script>
+</body>
+</html>

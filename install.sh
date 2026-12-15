@@ -1,38 +1,58 @@
 #!/bin/sh
-# K2 Plus Fluidd CFS Card Installer / Uninstaller
+# K2 Plus Fluidd CFS Card + Native Camera Fix Installer / Uninstaller
 # Compatible with OpenWrt / BusyBox /bin/ash on Creality K2 Plus.
 #
 # One-line install directly from GitHub on your K2 Plus (via SSH as root):
-#   wget -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
-#   # or if BusyBox wget has SSL cert issues:
-#   wget --no-check-certificate -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
+#   python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh',context=ssl._create_unverified_context()).read().decode())" | sh
 #
 # One-line uninstall:
-#   wget -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh -s -- uninstall
+#   python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh',context=ssl._create_unverified_context()).read().decode())" | sh -s -- uninstall
 #
 # Local usage (if cloned / copied onto printer):
-#   sh install.sh
-#   sh install.sh uninstall
+#   sh install.sh                 # Install CFS/AI cards + Fluidd native camera fix
+#   sh install.sh --camera-only   # Install only the Fluidd native camera fix
+#   sh install.sh uninstall       # Uninstall and restore all original backups
 #
 # Optional environment variables:
 #   FLUIDD_DIR=/usr/share/fluidd
+#   MOONRAKER_DIR=/usr/share/moonraker
+#   SKIP_CAMERA=1                 # Skip Fluidd native camera fix
+#   CAMERA_ONLY=1                 # Same as --camera-only
 #   REPO_RAW_URL=https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main
 
 set -e
 
 FLUIDD_DIR="${FLUIDD_DIR:-/usr/share/fluidd}"
+MOONRAKER_DIR="${MOONRAKER_DIR:-/usr/share/moonraker}"
 REPO_RAW_URL="${REPO_RAW_URL:-https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main}"
+
 INDEX_HTML="$FLUIDD_DIR/index.html"
 BACKUP_HTML="$FLUIDD_DIR/index.html.cfs-bak"
 TARGET_JS="$FLUIDD_DIR/cfs-card.js"
 TARGET_MATS="$FLUIDD_DIR/cfs-materials.json"
+TARGET_CAM_HTML="$FLUIDD_DIR/camera.html"
+TARGET_SNAP_HTML="$FLUIDD_DIR/snapshot.html"
 SCRIPT_TAG='<script src="/cfs-card.js" defer></script>'
 
-TMP_DOWNLOAD=""
+WEBCAM_PY="$MOONRAKER_DIR/components/webcam.py"
+WEBCAM_PY_BAK="$MOONRAKER_DIR/components/webcam.py.cfs-bak"
+MOONRAKER_CONF="$MOONRAKER_DIR/moonraker.conf"
+MOONRAKER_CONF_BAK="$MOONRAKER_DIR/moonraker.conf.cfs-bak"
+
+ACTION="install"
+for arg in "$@"; do
+  case "$arg" in
+    uninstall|--uninstall) ACTION="uninstall" ;;
+    --camera-only) CAMERA_ONLY=1 ;;
+    --skip-camera) SKIP_CAMERA=1 ;;
+  esac
+done
+
+TMP_FILES=""
 cleanup() {
-  if [ -n "$TMP_DOWNLOAD" ] && [ -f "$TMP_DOWNLOAD" ]; then
-    rm -f "$TMP_DOWNLOAD"
-  fi
+  for f in $TMP_FILES; do
+    [ -n "$f" ] && [ -f "$f" ] && rm -f "$f"
+  done
 }
 trap cleanup EXIT
 
@@ -63,94 +83,141 @@ PYDL
   exit 1
 }
 
+resolve_asset() {
+  filename="$1"
+  marker="$2"
+  if [ -f "$0" ]; then
+    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    if [ -f "$SCRIPT_DIR/$filename" ]; then
+      printf '%s\n' "$SCRIPT_DIR/$filename"
+      return 0
+    fi
+  fi
+  tmp_path="/tmp/${filename}.$$"
+  TMP_FILES="$TMP_FILES $tmp_path"
+  echo "Downloading $filename from $REPO_RAW_URL/$filename ..." >&2
+  download_file "$REPO_RAW_URL/$filename" "$tmp_path"
+  if [ ! -s "$tmp_path" ] || ! grep -q "$marker" "$tmp_path"; then
+    echo "Error: downloaded $filename looks invalid or incomplete." >&2
+    exit 1
+  fi
+  printf '%s\n' "$tmp_path"
+}
+
+restart_moonraker() {
+  if [ -x "/etc/init.d/moonraker" ]; then
+    echo "  Restarting Moonraker..."
+    /etc/init.d/moonraker restart
+  else
+    echo "  Note: /etc/init.d/moonraker not found; please restart Moonraker manually."
+  fi
+}
+
 if [ ! -f "$INDEX_HTML" ]; then
   echo "Error: Fluidd index.html not found at $INDEX_HTML" >&2
   echo "Set FLUIDD_DIR=/path/to/fluidd if Fluidd is installed elsewhere." >&2
   exit 1
 fi
 
-if [ "$1" = "uninstall" ] || [ "$1" = "--uninstall" ]; then
-  echo "Uninstalling K2 Plus Fluidd CFS Card from $FLUIDD_DIR ..."
+if [ "$ACTION" = "uninstall" ]; then
+  echo "Uninstalling K2 Plus Fluidd CFS Card & Camera Fix from $FLUIDD_DIR ..."
   if [ -f "$BACKUP_HTML" ]; then
     cp "$BACKUP_HTML" "$INDEX_HTML"
     rm -f "$BACKUP_HTML"
     echo "  Restored original $INDEX_HTML from backup."
-  else
+  elif grep -q 'cfs-card\.js' "$INDEX_HTML"; then
     TMP_HTML="${INDEX_HTML}.cfs-tmp"
     grep -v 'cfs-card\.js' "$INDEX_HTML" > "$TMP_HTML"
     mv "$TMP_HTML" "$INDEX_HTML"
     echo "  Removed cfs-card.js script tag from $INDEX_HTML."
   fi
-  rm -f "$TARGET_JS" "$TARGET_MATS"
+  rm -f "$TARGET_JS" "$TARGET_MATS" "$TARGET_CAM_HTML" "$TARGET_SNAP_HTML"
+
+  MR_CHANGED=0
+  if [ -f "$WEBCAM_PY_BAK" ]; then
+    cp "$WEBCAM_PY_BAK" "$WEBCAM_PY"
+    rm -f "$WEBCAM_PY_BAK"
+    echo "  Restored original $WEBCAM_PY from backup."
+    MR_CHANGED=1
+  fi
+
+  if [ -f "$MOONRAKER_CONF" ] && grep -q '# BEGIN K2-FLUIDD-CAMERA' "$MOONRAKER_CONF"; then
+    TMP_CONF="${MOONRAKER_CONF}.cfs-tmp"
+    awk '
+      /^# BEGIN K2-FLUIDD-CAMERA/ { skip=1; next }
+      /^# END K2-FLUIDD-CAMERA/ { skip=0; next }
+      !skip { print }
+    ' "$MOONRAKER_CONF" > "$TMP_CONF"
+    mv "$TMP_CONF" "$MOONRAKER_CONF"
+    chmod 644 "$MOONRAKER_CONF"
+    echo "  Removed K2Camera section from $MOONRAKER_CONF."
+    MR_CHANGED=1
+  elif [ -f "$MOONRAKER_CONF_BAK" ]; then
+    cp "$MOONRAKER_CONF_BAK" "$MOONRAKER_CONF"
+    echo "  Restored original $MOONRAKER_CONF from backup."
+    MR_CHANGED=1
+  fi
+  rm -f "$MOONRAKER_CONF_BAK"
+
+  if [ "$MR_CHANGED" = "1" ]; then
+    restart_moonraker
+  fi
+
   echo "Done. Hard-refresh Fluidd (Ctrl+Shift+R) in your browser."
   exit 0
 fi
 
-# Locate cfs-card.js locally (when run as a file) or download from GitHub (when piped to sh)
-SRC_JS=""
-if [ -f "$0" ]; then
-  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-  if [ -f "$SCRIPT_DIR/cfs-card.js" ]; then
-    SRC_JS="$SCRIPT_DIR/cfs-card.js"
+# =========================================================================
+# Part 1: CFS & AI Dashboard Cards (unless CAMERA_ONLY=1)
+# =========================================================================
+if [ "${CAMERA_ONLY:-0}" != "1" ]; then
+  SRC_JS="$(resolve_asset 'cfs-card.js' '__K2_CFS_CARD_LOADED__')"
+
+  echo "Installing K2 Plus Fluidd CFS Card into $FLUIDD_DIR ..."
+
+  # 1. Preserve original index.html once
+  if [ ! -f "$BACKUP_HTML" ]; then
+    cp "$INDEX_HTML" "$BACKUP_HTML"
+    echo "  Backed up $INDEX_HTML -> $BACKUP_HTML"
   fi
-fi
 
-if [ -z "$SRC_JS" ]; then
-  TMP_DOWNLOAD="/tmp/cfs-card.js.$$"
-  echo "Downloading cfs-card.js from $REPO_RAW_URL/cfs-card.js ..."
-  download_file "$REPO_RAW_URL/cfs-card.js" "$TMP_DOWNLOAD"
-  if [ ! -s "$TMP_DOWNLOAD" ] || ! grep -q '__K2_CFS_CARD_LOADED__' "$TMP_DOWNLOAD"; then
-    echo "Error: downloaded cfs-card.js looks invalid or incomplete." >&2
-    exit 1
-  fi
-  SRC_JS="$TMP_DOWNLOAD"
-fi
+  # 2. Copy widget script
+  cp "$SRC_JS" "$TARGET_JS"
+  chmod 644 "$TARGET_JS"
+  echo "  Installed $TARGET_JS"
 
-echo "Installing K2 Plus Fluidd CFS Card into $FLUIDD_DIR ..."
-
-# 1. Preserve original index.html once
-if [ ! -f "$BACKUP_HTML" ]; then
-  cp "$INDEX_HTML" "$BACKUP_HTML"
-  echo "  Backed up $INDEX_HTML -> $BACKUP_HTML"
-fi
-
-# 2. Copy widget script
-cp "$SRC_JS" "$TARGET_JS"
-chmod 644 "$TARGET_JS"
-echo "  Installed $TARGET_JS"
-
-# 3. Inject script tag into index.html (idempotent)
-if grep -q 'cfs-card\.js' "$INDEX_HTML"; then
-  echo "  Script tag already present in $INDEX_HTML (updated cfs-card.js in place)."
-else
-  TMP_HTML="${INDEX_HTML}.cfs-tmp"
-  if grep -q '</body>' "$INDEX_HTML"; then
-    awk -v tag="$SCRIPT_TAG" '{
-      if (!done && index($0, "</body>") > 0) {
-        sub("</body>", tag "</body>")
-        done = 1
-      }
-      print
-    }' "$INDEX_HTML" > "$TMP_HTML"
+  # 3. Inject script tag into index.html (idempotent)
+  if grep -q 'cfs-card\.js' "$INDEX_HTML"; then
+    echo "  Script tag already present in $INDEX_HTML (updated cfs-card.js in place)."
   else
-    cp "$INDEX_HTML" "$TMP_HTML"
-    printf '\n%s\n' "$SCRIPT_TAG" >> "$TMP_HTML"
+    TMP_HTML="${INDEX_HTML}.cfs-tmp"
+    if grep -q '</body>' "$INDEX_HTML"; then
+      awk -v tag="$SCRIPT_TAG" '{
+        if (!done && index($0, "</body>") > 0) {
+          sub("</body>", tag "</body>")
+          done = 1
+        }
+        print
+      }' "$INDEX_HTML" > "$TMP_HTML"
+    else
+      cp "$INDEX_HTML" "$TMP_HTML"
+      printf '\n%s\n' "$SCRIPT_TAG" >> "$TMP_HTML"
+    fi
+    mv "$TMP_HTML" "$INDEX_HTML"
+    chmod 644 "$INDEX_HTML"
+    echo "  Injected script tag into $INDEX_HTML"
   fi
-  mv "$TMP_HTML" "$INDEX_HTML"
-  chmod 644 "$INDEX_HTML"
-  echo "  Injected script tag into $INDEX_HTML"
-fi
 
-# 4. Optional: extract compact filament material lookup from printer's material_database.json
-MAT_DB=""
-if [ -f "/mnt/UDISK/creality/userdata/box/material_database.json" ]; then
-  MAT_DB="/mnt/UDISK/creality/userdata/box/material_database.json"
-elif [ -f "/etc/sysConfig/defData/material_database.json" ]; then
-  MAT_DB="/etc/sysConfig/defData/material_database.json"
-fi
+  # 4. Optional: extract compact filament material lookup from printer's material_database.json
+  MAT_DB=""
+  if [ -f "/mnt/UDISK/creality/userdata/box/material_database.json" ]; then
+    MAT_DB="/mnt/UDISK/creality/userdata/box/material_database.json"
+  elif [ -f "/etc/sysConfig/defData/material_database.json" ]; then
+    MAT_DB="/etc/sysConfig/defData/material_database.json"
+  fi
 
-if [ -n "$MAT_DB" ] && command -v python3 >/dev/null 2>&1; then
-  python3 - "$MAT_DB" "$TARGET_MATS" <<'PYEOF' || true
+  if [ -n "$MAT_DB" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$MAT_DB" "$TARGET_MATS" <<'PYEOF' || true
 import json, sys
 
 src, dst = sys.argv[1], sys.argv[2]
@@ -210,6 +277,401 @@ if out:
         json.dump(out, f, separators=(",", ":"))
     print("  Extracted %d filament profiles from %s -> %s" % (len(out), src, dst))
 PYEOF
+  fi
+fi
+
+# =========================================================================
+# Part 2: Fluidd Native Camera Card Fix (leaves Creality Print untouched)
+# =========================================================================
+if [ "${SKIP_CAMERA:-0}" != "1" ]; then
+  echo ""
+  echo "Configuring Fluidd native Camera card..."
+
+  SRC_CAM_HTML="$(resolve_asset 'camera.html' 'webrtc_local')"
+  SRC_SNAP_HTML="$(resolve_asset 'snapshot.html' 'webrtc_local')"
+
+  cp "$SRC_CAM_HTML" "$TARGET_CAM_HTML"
+  chmod 644 "$TARGET_CAM_HTML"
+  echo "  Installed $TARGET_CAM_HTML"
+
+  cp "$SRC_SNAP_HTML" "$TARGET_SNAP_HTML"
+  chmod 644 "$TARGET_SNAP_HTML"
+  echo "  Installed $TARGET_SNAP_HTML"
+
+  MR_NEEDS_RESTART=0
+
+  # 2a. Patch Moonraker webcam.py so Fluidd receives uid, enabled, aspect_ratio,
+  #     target_fps_idle, icon, and extra_data (and supports uid-based CRUD).
+  if [ -f "$WEBCAM_PY" ]; then
+    PYTHON_BIN=""
+    if [ -x "/usr/share/moonraker-env/bin/python" ]; then
+      PYTHON_BIN="/usr/share/moonraker-env/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+      PYTHON_BIN="python3"
+    fi
+
+    if [ -n "$PYTHON_BIN" ]; then
+      if [ ! -f "$WEBCAM_PY_BAK" ]; then
+        cp "$WEBCAM_PY" "$WEBCAM_PY_BAK"
+        echo "  Backed up $WEBCAM_PY -> $WEBCAM_PY_BAK"
+      fi
+
+      PATCH_RC=0
+      "$PYTHON_BIN" - "$WEBCAM_PY" "$WEBCAM_PY_BAK" <<'PYCAM' || PATCH_RC=$?
+import py_compile, shutil, sys
+
+path, bak = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+
+MARKER = "# K2-FLUIDD-CAMERA-PATCH v1"
+if MARKER in src:
+    print("  Moonraker webcam.py already patched.")
+    sys.exit(0)
+
+# If a newer Moonraker already exposes enabled + aspect_ratio + uid natively, skip.
+if "self.enabled" in src and "self.aspect_ratio" in src and "self.uid" in src:
+    print("  Moonraker webcam.py already supports Fluidd camera fields; skipping patch.")
+    sys.exit(0)
+
+replacements = [
+    (
+        '''CAM_FIELDS = {
+    "name": "name", "service": "service", "target_fps": "targetFps",
+    "stream_url": "urlStream", "snapshot_url": "urlSnapshot",
+    "flip_horizontal": "flipX", "flip_vertical": "flipY"
+}''',
+        '''# K2-FLUIDD-CAMERA-PATCH v1
+CAM_FIELDS = {
+    "name": "name", "service": "service", "target_fps": "targetFps",
+    "target_fps_idle": "targetFpsIdle",
+    "stream_url": "urlStream", "snapshot_url": "urlSnapshot",
+    "flip_horizontal": "flipX", "flip_vertical": "flipY",
+    "enabled": "enabled", "aspect_ratio": "aspectRatio", "icon": "icon"
+}'''
+    ),
+    (
+        '''        for cam_data in saved_cams.values():
+            try:
+                webcam = WebCam.from_database(self.server, cam_data)''',
+        '''        for uid, cam_data in saved_cams.items():
+            try:
+                cam_entry = dict(cam_data)
+                cam_entry.setdefault("uid", uid)
+                webcam = WebCam.from_database(self.server, cam_entry)'''
+    ),
+    (
+        '''    async def _save_cam(self, webcam: WebCam) -> None:
+        uid, cam_data = await self._find_dbcam_by_uuid(webcam.name)
+        if not uid:
+            uid = str(uuid.uuid4())
+        for mfield, dbfield in CAM_FIELDS.items():
+            cam_data[dbfield] = getattr(webcam, mfield)
+        cam_data["location"] = webcam.location
+        cam_data["rotation"] = webcam.rotation
+        if "icon" not in cam_data:
+            cam_data["icon"] = "mdi-webcam"
+        db: MoonrakerDatabase = self.server.lookup_component("database")
+        db.insert_item("webcams", uid, cam_data)''',
+        '''    async def _save_cam(self, webcam: WebCam) -> None:
+        uid, cam_data = await self._find_dbcam_by_uuid(webcam.name)
+        if not uid:
+            uid = webcam.uid or str(uuid.uuid4())
+        webcam.uid = uid
+        for mfield, dbfield in CAM_FIELDS.items():
+            cam_data[dbfield] = getattr(webcam, mfield)
+        cam_data["location"] = webcam.location
+        cam_data["rotation"] = webcam.rotation
+        cam_data["extra_data"] = webcam.extra_data
+        if not cam_data.get("icon"):
+            cam_data["icon"] = "mdiWebcam"
+        db: MoonrakerDatabase = self.server.lookup_component("database")
+        db.insert_item("webcams", uid, cam_data)'''
+    ),
+    (
+        '''    async def _handle_webcam_request(
+        self, web_request: WebRequest
+    ) -> Dict[str, Any]:
+        action = web_request.get_action()
+        name = web_request.get_str("name")
+        webcam_data: Dict[str, Any] = {}
+        if action == "GET":
+            if name not in self.webcams:
+                raise self.server.error(f"Webcam {name} not found", 404)
+            webcam_data = self.webcams[name].as_dict()
+        elif action == "POST":
+            if (
+                name in self.webcams and
+                self.webcams[name].source == "config"
+            ):
+                raise self.server.error(
+                    f"Cannot overwrite webcam '{name}' sourced from "
+                    "Moonraker configuration"
+                )
+            webcam = WebCam.from_web_request(self.server, web_request)
+            self.webcams[name] = webcam
+            webcam_data = webcam.as_dict()
+            await self._save_cam(webcam)
+        elif action == "DELETE":
+            if name not in self.webcams:
+                raise self.server.error(f"Webcam {name} not found", 404)
+            elif self.webcams[name].source == "config":
+                raise self.server.error(
+                    f"Cannot delete webcam '{name}' sourced from "
+                    "Moonraker configuration"
+                )
+            webcam = self.webcams.pop(name)
+            webcam_data = webcam.as_dict()
+            await self._delete_cam(webcam)
+        if action != "GET":
+            self.server.send_event(
+                "webcam:webcams_changed", {"webcams": self._list_webcams()}
+            )
+        return {"webcam": webcam_data}''',
+        '''    def _find_webcam(
+        self, uid: Optional[str] = None, name: Optional[str] = None
+    ) -> Optional[WebCam]:
+        if uid:
+            for cam in self.webcams.values():
+                if cam.uid == uid:
+                    return cam
+        if name and name in self.webcams:
+            return self.webcams[name]
+        return None
+
+    async def _handle_webcam_request(
+        self, web_request: WebRequest
+    ) -> Dict[str, Any]:
+        action = web_request.get_action()
+        uid = web_request.get_str("uid", None)
+        name = web_request.get_str("name", None)
+        existing = self._find_webcam(uid=uid, name=name)
+        webcam_data: Dict[str, Any] = {}
+        if action == "GET":
+            if existing is None:
+                raise self.server.error(f"Webcam {uid or name} not found", 404)
+            webcam_data = existing.as_dict()
+        elif action == "POST":
+            if existing is not None and existing.source == "config":
+                raise self.server.error(
+                    f"Cannot overwrite webcam '{existing.name}' sourced from "
+                    "Moonraker configuration"
+                )
+            webcam = WebCam.from_web_request(self.server, web_request)
+            if existing is not None and existing.name != webcam.name:
+                self.webcams.pop(existing.name, None)
+                await self._delete_cam(existing)
+            if existing is not None and not uid:
+                webcam.uid = existing.uid
+            self.webcams[webcam.name] = webcam
+            await self._save_cam(webcam)
+            webcam_data = webcam.as_dict()
+        elif action == "DELETE":
+            if existing is None:
+                raise self.server.error(f"Webcam {uid or name} not found", 404)
+            elif existing.source == "config":
+                raise self.server.error(
+                    f"Cannot delete webcam '{existing.name}' sourced from "
+                    "Moonraker configuration"
+                )
+            self.webcams.pop(existing.name, None)
+            webcam_data = existing.as_dict()
+            await self._delete_cam(existing)
+        if action != "GET":
+            self.server.send_event(
+                "webcam:webcams_changed", {"webcams": self._list_webcams()}
+            )
+        return {"webcam": webcam_data}'''
+    ),
+    (
+        '''        self.rotation: int = kwargs["rotation"]
+        self.source: str = kwargs["source"]''',
+        '''        self.rotation: int = kwargs["rotation"]
+        self.source: str = kwargs["source"]
+        self.enabled: bool = kwargs.get("enabled", True)
+        self.icon: str = kwargs.get("icon", "mdiWebcam")
+        self.aspect_ratio: str = kwargs.get("aspect_ratio", "16:9")
+        self.target_fps_idle: int = kwargs.get("target_fps_idle", 5)
+        self.extra_data: Dict[str, Any] = kwargs.get("extra_data", {})
+        self.uid: str = kwargs.get(
+            "uid",
+            str(uuid.uuid5(uuid.NAMESPACE_DNS, f"moonraker.webcam.{self.name}"))
+        )'''
+    ),
+    (
+        '''        webcam["target_fps"] = config.getint("target_fps", 15)
+        webcam["stream_url"] = config.get("stream_url")
+        webcam["snapshot_url"] = config.get("snapshot_url")
+        webcam["flip_horizontal"] = config.getboolean("flip_horizontal", False)
+        webcam["flip_vertical"] = config.getboolean("flip_vertical", False)
+        webcam["rotation"] = config.getint("rotation", 0)
+        if webcam["rotation"] not in [0, 90, 180, 270]:
+            raise config.error("Invalid value for option 'rotation'")
+        webcam["source"] = "config"''',
+        '''        webcam["enabled"] = config.getboolean("enabled", True)
+        webcam["icon"] = config.get("icon", "mdiWebcam")
+        webcam["aspect_ratio"] = config.get("aspect_ratio", "16:9")
+        webcam["target_fps"] = config.getint("target_fps", 15)
+        webcam["target_fps_idle"] = config.getint("target_fps_idle", 5)
+        webcam["stream_url"] = config.get("stream_url", "")
+        webcam["snapshot_url"] = config.get("snapshot_url", "")
+        webcam["flip_horizontal"] = config.getboolean("flip_horizontal", False)
+        webcam["flip_vertical"] = config.getboolean("flip_vertical", False)
+        webcam["rotation"] = config.getint("rotation", 0)
+        if webcam["rotation"] not in [0, 90, 180, 270]:
+            raise config.error("Invalid value for option 'rotation'")
+        webcam["extra_data"] = {}
+        webcam["uid"] = str(
+            uuid.uuid5(uuid.NAMESPACE_DNS, f"moonraker.webcam.{webcam['name']}")
+        )
+        webcam["source"] = "config"'''
+    ),
+    (
+        '''        webcam["target_fps"] = web_request.get_int("target_fps", 15)
+        webcam["stream_url"] = web_request.get_str("stream_url")
+        webcam["snapshot_url"] = web_request.get_str("snapshot_url")
+        webcam["flip_horizontal"] = web_request.get_boolean(
+            "flip_horizontal", False
+        )
+        webcam["flip_vertical"] = web_request.get_boolean(
+            "flip_vertical", False
+        )
+        webcam["rotation"] = web_request.get_int("rotation", 0)
+        if webcam["rotation"] not in [0, 90, 180, 270]:
+            raise server.error("Invalid value for parameter 'rotation'")
+        webcam["source"] = "database"''',
+        '''        webcam["uid"] = web_request.get_str("uid", None) or str(uuid.uuid4())
+        webcam["enabled"] = web_request.get_boolean("enabled", True)
+        webcam["icon"] = web_request.get_str("icon", "mdiWebcam")
+        webcam["aspect_ratio"] = web_request.get_str("aspect_ratio", "16:9")
+        webcam["target_fps"] = web_request.get_int("target_fps", 15)
+        webcam["target_fps_idle"] = web_request.get_int("target_fps_idle", 5)
+        webcam["stream_url"] = web_request.get_str("stream_url", "")
+        webcam["snapshot_url"] = web_request.get_str("snapshot_url", "")
+        webcam["flip_horizontal"] = web_request.get_boolean(
+            "flip_horizontal", False
+        )
+        webcam["flip_vertical"] = web_request.get_boolean(
+            "flip_vertical", False
+        )
+        webcam["rotation"] = web_request.get_int("rotation", 0)
+        if webcam["rotation"] not in [0, 90, 180, 270]:
+            raise server.error("Invalid value for parameter 'rotation'")
+        webcam["extra_data"] = web_request.get("extra_data", {})
+        webcam["source"] = "database"'''
+    ),
+    (
+        '''    @classmethod
+    def from_database(cls, server: Server, cam_data: Dict[str, Any]) -> WebCam:
+        webcam: Dict[str, Any] = {}
+        for mfield, dbfield in CAM_FIELDS.items():
+            webcam[mfield] = cam_data[dbfield]
+        webcam["location"] = webcam.get("location", "printer")
+        webcam["rotation"] = webcam.get("rotation", 0)
+        webcam["source"] = "database"
+        return cls(server, **webcam)''',
+        '''    @classmethod
+    def from_database(cls, server: Server, cam_data: Dict[str, Any]) -> WebCam:
+        defaults = {
+            "enabled": True,
+            "aspect_ratio": "16:9",
+            "target_fps_idle": 5,
+            "icon": "mdiWebcam",
+            "snapshot_url": "",
+            "stream_url": "",
+        }
+        webcam: Dict[str, Any] = {}
+        for mfield, dbfield in CAM_FIELDS.items():
+            if dbfield in cam_data:
+                webcam[mfield] = cam_data[dbfield]
+            elif mfield in defaults:
+                webcam[mfield] = defaults[mfield]
+            else:
+                webcam[mfield] = cam_data[dbfield]
+        webcam["location"] = cam_data.get("location", "printer")
+        webcam["rotation"] = cam_data.get("rotation", 0)
+        webcam["extra_data"] = cam_data.get("extra_data", {})
+        if cam_data.get("uid"):
+            webcam["uid"] = cam_data["uid"]
+        webcam["source"] = "database"
+        return cls(server, **webcam)'''
+    ),
+]
+
+patched = src
+for idx, (old, new) in enumerate(replacements):
+    if old not in patched:
+        sys.stderr.write("  Error: webcam.py anchor #%d did not match; restoring backup.\n" % (idx + 1))
+        shutil.copyfile(bak, path)
+        sys.exit(2)
+    patched = patched.replace(old, new, 1)
+
+with open(path, "w", encoding="utf-8") as f:
+    f.write(patched)
+
+try:
+    py_compile.compile(path, doraise=True)
+except Exception as e:
+    sys.stderr.write("  Error: patched webcam.py failed syntax check (%s); restoring backup.\n" % e)
+    shutil.copyfile(bak, path)
+    sys.exit(2)
+
+print("  Patched %s (added Fluidd camera fields + uid support)" % path)
+sys.exit(10)
+PYCAM
+
+      if [ "$PATCH_RC" = "10" ]; then
+        MR_NEEDS_RESTART=1
+      elif [ "$PATCH_RC" != "0" ]; then
+        echo "Error: failed to patch $WEBCAM_PY (exit $PATCH_RC)." >&2
+        exit 1
+      fi
+    else
+      echo "  Warning: Python not found; skipping $WEBCAM_PY patch." >&2
+    fi
+  else
+    echo "  Note: $WEBCAM_PY not found; skipping Moonraker webcam.py patch."
+  fi
+
+  # 2b. Add [webcam K2Camera] section to moonraker.conf (idempotent)
+  if [ -f "$MOONRAKER_CONF" ]; then
+    if [ ! -f "$MOONRAKER_CONF_BAK" ]; then
+      cp "$MOONRAKER_CONF" "$MOONRAKER_CONF_BAK"
+      echo "  Backed up $MOONRAKER_CONF -> $MOONRAKER_CONF_BAK"
+    fi
+
+    if grep -q '^\[webcam ' "$MOONRAKER_CONF"; then
+      echo "  [webcam ...] section already present in $MOONRAKER_CONF."
+    else
+      cat >> "$MOONRAKER_CONF" <<'CAMCONF'
+
+# BEGIN K2-FLUIDD-CAMERA
+[webcam K2Camera]
+location: printer
+enabled: True
+service: iframe
+stream_url: /camera.html
+snapshot_url: /snapshot.html
+aspect_ratio: 16:9
+target_fps: 15
+target_fps_idle: 5
+icon: mdiWebcam
+flip_horizontal: False
+flip_vertical: False
+rotation: 0
+# END K2-FLUIDD-CAMERA
+CAMCONF
+      chmod 644 "$MOONRAKER_CONF"
+      echo "  Added [webcam K2Camera] to $MOONRAKER_CONF"
+      MR_NEEDS_RESTART=1
+    fi
+  else
+    echo "  Note: $MOONRAKER_CONF not found; skipping moonraker.conf update."
+  fi
+
+  if [ "$MR_NEEDS_RESTART" = "1" ]; then
+    restart_moonraker
+  fi
 fi
 
 echo ""

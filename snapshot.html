@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K2 Plus Snapshot</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      color: #f1f1f3;
+      font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    img {
+      max-width: 100%;
+      max-height: 100%;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+    .msg {
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.8);
+    }
+    .bar {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      display: flex;
+      gap: 6px;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+    }
+    .wrap:hover .bar { opacity: 1; }
+    .btn {
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(18, 18, 22, 0.78);
+      color: #fff;
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #2196f3; border-color: #2196f3; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="msg" class="msg">Capturing snapshot...</div>
+    <img id="snap" alt="K2 Plus Camera Snapshot" />
+    <div class="bar">
+      <button id="btnRefresh" class="btn" type="button">Refresh</button>
+      <button id="btnDownload" class="btn" type="button">Download</button>
+    </div>
+  </div>
+  <script>
+    (function () {
+      'use strict';
+
+      var params = new URLSearchParams(window.location.search);
+      var host = params.get('host') || window.location.hostname;
+      var port = params.get('port') || '8000';
+      var endpoint = 'http://' + host + ':' + port + '/call/webrtc_local';
+
+      var msgEl = document.getElementById('msg');
+      var imgEl = document.getElementById('snap');
+      var btnRefresh = document.getElementById('btnRefresh');
+      var btnDownload = document.getElementById('btnDownload');
+      var lastDataUrl = '';
+      var activePc = null;
+
+      function closePc() {
+        if (activePc) {
+          try { activePc.close(); } catch (_) {}
+          activePc = null;
+        }
+      }
+
+      function capture() {
+        closePc();
+        msgEl.style.display = 'block';
+        msgEl.textContent = 'Capturing snapshot...';
+
+        var video = document.createElement('video');
+        video.muted = true;
+        video.autoplay = true;
+        video.playsInline = true;
+
+        var pc = new RTCPeerConnection({
+          iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        });
+        activePc = pc;
+
+        var sent = false;
+        var done = false;
+        var gatherTimer = null;
+        var overallTimer = setTimeout(function () {
+          if (!done) {
+            done = true;
+            closePc();
+            msgEl.textContent = 'Snapshot timed out.';
+          }
+        }, 10000);
+
+        function finish(err) {
+          if (done) return;
+          done = true;
+          clearTimeout(overallTimer);
+          if (gatherTimer) clearTimeout(gatherTimer);
+          closePc();
+          if (video.srcObject) {
+            try { video.srcObject.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+            video.srcObject = null;
+          }
+          if (err) {
+            msgEl.style.display = 'block';
+            msgEl.textContent = 'Snapshot failed: ' + err;
+          }
+        }
+
+        function sendOffer() {
+          if (sent || done || !pc.localDescription) return;
+          sent = true;
+          if (gatherTimer) { clearTimeout(gatherTimer); gatherTimer = null; }
+          fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'plain/text' },
+            body: btoa(JSON.stringify({ type: 'offer', sdp: pc.localDescription.sdp }))
+          })
+            .then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.text();
+            })
+            .then(function (txt) {
+              var res = JSON.parse(atob(txt.trim()));
+              if (!res || res.type !== 'answer') throw new Error('Invalid answer');
+              return pc.setRemoteDescription(new RTCSessionDescription(res));
+            })
+            .catch(function (e) { finish(e.message || 'Signaling error'); });
+        }
+
+        pc.ontrack = function (ev) {
+          video.srcObject = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+          video.play().catch(function () {});
+        };
+
+        video.addEventListener('loadeddata', function () {
+          if (done || !video.videoWidth || !video.videoHeight) return;
+          var canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          lastDataUrl = canvas.toDataURL('image/png');
+          imgEl.src = lastDataUrl;
+          imgEl.style.display = 'block';
+          msgEl.style.display = 'none';
+          finish(null);
+        });
+
+        pc.onicecandidate = function (ev) {
+          if (ev.candidate === null) sendOffer();
+          else if (!gatherTimer) gatherTimer = setTimeout(sendOffer, 2000);
+        };
+
+        try { pc.addTransceiver('video', { direction: 'sendrecv' }); } catch (_) {}
+        pc.createOffer()
+          .then(function (o) { return pc.setLocalDescription(o); })
+          .then(function () {
+            if (pc.iceGatheringState === 'complete') sendOffer();
+            else if (!gatherTimer) gatherTimer = setTimeout(sendOffer, 2500);
+          })
+          .catch(function (e) { finish(e.message || 'Offer error'); });
+      }
+
+      btnRefresh.addEventListener('click', capture);
+      btnDownload.addEventListener('click', function () {
+        if (!lastDataUrl) return;
+        var a = document.createElement('a');
+        a.download = 'k2-snapshot-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png';
+        a.href = lastDataUrl;
+        a.click();
+      });
+
+      window.addEventListener('pagehide', closePc);
+      capture();
+    })();
+  </script>
+</body>
+</html>
