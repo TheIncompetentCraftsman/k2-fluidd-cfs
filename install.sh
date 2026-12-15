@@ -33,7 +33,8 @@ TARGET_MATS="$FLUIDD_DIR/cfs-materials.json"
 TARGET_CAM_HTML="$FLUIDD_DIR/camera.html"
 TARGET_SNAP_HTML="$FLUIDD_DIR/snapshot.html"
 TARGET_TL_LINK="$FLUIDD_DIR/timelapses"
-SCRIPT_TAG='<script src="/cfs-card.js" defer></script>'
+CACHE_VER="$(date +%s 2>/dev/null || echo 3)"
+SCRIPT_TAG="<script src=\"/cfs-card.js?v=${CACHE_VER}\" defer></script>"
 
 WEBCAM_PY="$MOONRAKER_DIR/components/webcam.py"
 WEBCAM_PY_BAK="$MOONRAKER_DIR/components/webcam.py.cfs-bak"
@@ -201,9 +202,13 @@ if [ "${CAMERA_ONLY:-0}" != "1" ]; then
   chmod 644 "$TARGET_JS"
   echo "  Installed $TARGET_JS"
 
-  # 3. Inject script tag into index.html (idempotent)
+  # 3. Inject or refresh cache-busted script tag in index.html (idempotent)
   if grep -q 'cfs-card\.js' "$INDEX_HTML"; then
-    echo "  Script tag already present in $INDEX_HTML (updated cfs-card.js in place)."
+    TMP_HTML="${INDEX_HTML}.cfs-tmp"
+    sed "s|/cfs-card\.js[^\"']*\"|/cfs-card.js?v=${CACHE_VER}\"|g" "$INDEX_HTML" > "$TMP_HTML"
+    mv "$TMP_HTML" "$INDEX_HTML"
+    chmod 644 "$INDEX_HTML"
+    echo "  Updated cfs-card.js cache-bust tag in $INDEX_HTML (?v=${CACHE_VER})."
   else
     TMP_HTML="${INDEX_HTML}.cfs-tmp"
     if grep -q '</body>' "$INDEX_HTML"; then
@@ -220,7 +225,7 @@ if [ "${CAMERA_ONLY:-0}" != "1" ]; then
     fi
     mv "$TMP_HTML" "$INDEX_HTML"
     chmod 644 "$INDEX_HTML"
-    echo "  Injected script tag into $INDEX_HTML"
+    echo "  Injected script tag into $INDEX_HTML (?v=${CACHE_VER})"
   fi
 
   # 4. Optional: extract compact filament material lookup from printer's material_database.json
@@ -655,18 +660,37 @@ PYCAM
       echo "  Backed up $MOONRAKER_CONF -> $MOONRAKER_CONF_BAK"
     fi
 
-    if grep -q '^\[webcam ' "$MOONRAKER_CONF"; then
+    if grep -q '^# BEGIN K2-FLUIDD-CAMERA' "$MOONRAKER_CONF"; then
+      TMP_CONF="${MOONRAKER_CONF}.cfs-tmp"
+      awk -v ver="$CACHE_VER" '
+        /^# BEGIN K2-FLUIDD-CAMERA/ { inblk=1 }
+        /^# END K2-FLUIDD-CAMERA/ { inblk=0 }
+        inblk && /^stream_url:[ \t]*\/camera\.html($|\?v=[0-9]+[ \t]*$)/ {
+          print "stream_url: /camera.html?v=" ver
+          next
+        }
+        inblk && /^snapshot_url:[ \t]*\/snapshot\.html($|\?v=[0-9]+[ \t]*$)/ {
+          print "snapshot_url: /snapshot.html?v=" ver
+          next
+        }
+        { print }
+      ' "$MOONRAKER_CONF" > "$TMP_CONF"
+      mv "$TMP_CONF" "$MOONRAKER_CONF"
+      chmod 644 "$MOONRAKER_CONF"
+      echo "  Updated [webcam K2Camera] cache-bust URLs in $MOONRAKER_CONF (?v=${CACHE_VER})"
+      MR_NEEDS_RESTART=1
+    elif grep -q '^\[webcam ' "$MOONRAKER_CONF"; then
       echo "  [webcam ...] section already present in $MOONRAKER_CONF."
     else
-      cat >> "$MOONRAKER_CONF" <<'CAMCONF'
+      cat >> "$MOONRAKER_CONF" <<CAMCONF
 
 # BEGIN K2-FLUIDD-CAMERA
 [webcam K2Camera]
 location: printer
 enabled: True
 service: iframe
-stream_url: /camera.html
-snapshot_url: /snapshot.html
+stream_url: /camera.html?v=${CACHE_VER}
+snapshot_url: /snapshot.html?v=${CACHE_VER}
 aspect_ratio: 16:9
 target_fps: 15
 target_fps_idle: 5
@@ -677,7 +701,7 @@ rotation: 0
 # END K2-FLUIDD-CAMERA
 CAMCONF
       chmod 644 "$MOONRAKER_CONF"
-      echo "  Added [webcam K2Camera] to $MOONRAKER_CONF"
+      echo "  Added [webcam K2Camera] to $MOONRAKER_CONF (?v=${CACHE_VER})"
       MR_NEEDS_RESTART=1
     fi
   else
