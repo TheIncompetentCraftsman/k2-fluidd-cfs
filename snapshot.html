@@ -73,20 +73,8 @@
       var params = new URLSearchParams(window.location.search);
       var host = params.get('host') || window.location.hostname;
       var port = params.get('port') || '8000';
-      var forceStun = params.get('stun') === '1';
+      var noStun = params.get('nostun') === '1';
       var endpoint = 'http://' + host + ':' + port + '/call/webrtc_local';
-
-      function isLanHost(h) {
-        if (!h) return true;
-        if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || /\.local$/i.test(h)) return true;
-        if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
-        var m = /^172\.(\d+)\./.exec(h);
-        if (m) {
-          var second = Number(m[1]);
-          if (second >= 16 && second <= 31) return true;
-        }
-        return false;
-      }
 
       var msgEl = document.getElementById('msg');
       var imgEl = document.getElementById('snap');
@@ -112,10 +100,8 @@
         video.autoplay = true;
         video.playsInline = true;
 
-        var useLanFast = !forceStun && isLanHost(host);
-        var gatherLimitMs = useLanFast ? 350 : 2000;
         var pc = new RTCPeerConnection(
-          useLanFast ? { iceServers: [] } : { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
+          noStun ? { iceServers: [] } : { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
         );
         activePc = pc;
 
@@ -187,7 +173,7 @@
 
         pc.onicecandidate = function (ev) {
           if (ev.candidate === null) sendOffer();
-          else if (!gatherTimer) gatherTimer = setTimeout(sendOffer, gatherLimitMs);
+          else if (!gatherTimer) gatherTimer = setTimeout(sendOffer, 2000);
         };
 
         try { pc.addTransceiver('video', { direction: 'sendrecv' }); } catch (_) {}
@@ -195,7 +181,7 @@
           .then(function (o) { return pc.setLocalDescription(o); })
           .then(function () {
             if (pc.iceGatheringState === 'complete') sendOffer();
-            else if (!gatherTimer) gatherTimer = setTimeout(sendOffer, gatherLimitMs + 300);
+            else if (!gatherTimer) gatherTimer = setTimeout(sendOffer, 2500);
           })
           .catch(function (e) { finish(e.message || 'Offer error'); });
       }

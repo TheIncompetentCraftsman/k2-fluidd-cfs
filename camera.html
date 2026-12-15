@@ -243,7 +243,7 @@
       var params = new URLSearchParams(window.location.search);
       var host = params.get('host') || window.location.hostname;
       var port = params.get('port') || '8000';
-      var forceStun = params.get('stun') === '1';
+      var noStun = params.get('nostun') === '1';
       var endpoint = 'http://' + host + ':' + port + '/call/webrtc_local';
 
       var stageEl = document.getElementById('stage');
@@ -316,18 +316,6 @@
 
       function writePref(key, val) {
         try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
-      }
-
-      function isLanHost(h) {
-        if (!h) return true;
-        if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || /\.local$/i.test(h)) return true;
-        if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
-        var m = /^172\.(\d+)\./.exec(h);
-        if (m) {
-          var second = Number(m[1]);
-          if (second >= 16 && second <= 31) return true;
-        }
-        return false;
       }
 
       function applyTransform() {
@@ -419,11 +407,10 @@
           return;
         }
 
-        var useLanFast = !forceStun && isLanHost(host);
-        var rtcConfig = useLanFast
+        var rtcConfig = noStun
           ? { iceServers: [] }
           : { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
-        var gatherLimitMs = useLanFast ? 350 : 2000;
+        var gatherLimitMs = 2000;
 
         var conn;
         try {
@@ -535,7 +522,7 @@
             if (conn.iceGatheringState === 'complete') {
               sendOffer();
             } else if (!gatherTimer) {
-              gatherTimer = setTimeout(sendOffer, gatherLimitMs + 300);
+              gatherTimer = setTimeout(sendOffer, 2500);
             }
           })
           .catch(function (err) {
@@ -576,12 +563,21 @@
         } catch (_) {
           return;
         }
+        var pendingToggle = !!sendToggleOnOpen;
+        var pendingTimer = null;
+        function flushToggle() {
+          if (!pendingToggle || !c9999Ws || c9999Ws.readyState !== WebSocket.OPEN) return;
+          pendingToggle = false;
+          if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+          var next = Number(lightState) === 1 ? 0 : 1;
+          lightState = next;
+          updateLightBtn();
+          try { c9999Ws.send(JSON.stringify({ method: 'set', params: { lightSw: next } })); } catch (_) {}
+        }
         c9999Ws.onopen = function () {
-          if (sendToggleOnOpen) {
-            var next = Number(lightState) === 1 ? 0 : 1;
-            lightState = next;
-            updateLightBtn();
-            try { c9999Ws.send(JSON.stringify({ method: 'set', params: { lightSw: next } })); } catch (_) {}
+          if (pendingToggle) {
+            if (lightState !== null) flushToggle();
+            else pendingTimer = setTimeout(flushToggle, 450);
           }
         };
         c9999Ws.onmessage = function (ev) {
@@ -590,10 +586,14 @@
             if (msg && msg.lightSw !== undefined && msg.lightSw !== null) {
               lightState = Number(msg.lightSw);
               updateLightBtn();
+              if (pendingToggle) flushToggle();
             }
           } catch (_) {}
         };
-        c9999Ws.onclose = function () { c9999Ws = null; };
+        c9999Ws.onclose = function () {
+          if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+          c9999Ws = null;
+        };
         c9999Ws.onerror = function () {};
       }
 
@@ -883,7 +883,6 @@
           }, 2000);
         } else {
           if (hudEnabled) startHudPolling();
-          connectLightWs(false);
           if (hiddenPaused) {
             hiddenPaused = false;
             if (!userPaused) {
@@ -903,7 +902,6 @@
       });
       if (!document.hidden) {
         startStream();
-        connectLightWs(false);
       } else {
         hiddenPaused = true;
       }

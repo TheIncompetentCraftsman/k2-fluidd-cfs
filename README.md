@@ -70,7 +70,7 @@ This restores your original `/usr/share/fluidd/index.html`, `/usr/share/moonrake
 - **Health & Errors Tab**: Live `/mnt/UDISK` storage bar (with low-space warnings), live + searchable **K2 / CFS Error Code Decoder** (`FR*`, `CM*`, `TC*`, `TE*`, `XS*`, `FO*`), Moonraker print history totals, and an interactive **Maintenance Schedule** tracker.
 
 ### 3. Enhanced Fluidd Native Camera Card (`camera.html`)
-- Fast local LAN WebRTC handshake (bypasses external STUN wait on private LAN IPs; pass `?stun=1` if needed remotely).
+- Performs the native WebRTC handshake against `http://<printer-ip>:8000/call/webrtc_local` (with `?nostun=1` option for fully offline networks).
 - Hover controls: **Chamber Light toggle**, **Mini Telemetry HUD toggle** (status, nozzle/bed/chamber temps, layer, ETA, bottom progress bar), **Digital Zoom & Pan** (`1x`–`4x` + drag), **Picture-in-Picture (PiP)**, **Fullscreen**, **Pause/Resume**, **Reconnect**, and **PNG Snapshot**.
 - Releases the WebRTC stream and light WebSocket automatically when the tab is hidden so Creality Print always has clean camera access.
 
