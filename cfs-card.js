@@ -225,6 +225,8 @@
     timelapseError: null,
     timelapsePreview: null, // { filename, url }
     soakTimer: null,      // { label, targetChamber, soakSec, startedAt, reachedAt, notified }
+    thumbScanBusy: false,
+    thumbScanStatus: null, // { total, scanned, updated, skipped }
     purgeTemp: readPref('purge_temp', 220),
     purgeLen: readPref('purge_len', 50),
     errorLookupQuery: '',
@@ -684,6 +686,98 @@
         }
       }
     } catch (_) {}
+  }
+
+  function resolveGcodeThumbUrl(filename, meta) {
+    if (!meta || !Array.isArray(meta.thumbnails) || meta.thumbnails.length === 0) return null;
+    const sorted = meta.thumbnails
+      .filter(function (t) { return t && typeof t.relative_path === 'string' && t.relative_path; })
+      .slice()
+      .sort(function (a, b) {
+        return ((b.width || 0) * (b.height || 0) || (b.size || 0)) -
+               ((a.width || 0) * (a.height || 0) || (a.size || 0));
+      });
+    if (sorted.length === 0) return null;
+    const rp = sorted[0].relative_path;
+    if (/^(data:|https?:\/\/|\/)/i.test(rp)) return rp;
+    const slashIdx = String(filename || '').lastIndexOf('/');
+    const dir = slashIdx >= 0 ? String(filename).slice(0, slashIdx + 1) : '';
+    const fullRel = (dir + rp).replace(/^\/+/, '');
+    const encoded = fullRel.split('/').map(function (seg) { return encodeURIComponent(seg); }).join('/');
+    const base = state.apiBase != null ? state.apiBase : '';
+    return base + '/server/files/gcodes/' + encoded;
+  }
+
+  async function rescanGcodeThumbnails() {
+    if (state.thumbScanBusy) return;
+    state.thumbScanBusy = true;
+    renderAiCard();
+    const mock = getMockBridge();
+    try {
+      if (mock && typeof mock.rescanThumbnails === 'function') {
+        const res = await mock.rescanThumbnails();
+        state.thumbScanStatus = res;
+        showAiToast('success', 'Rescanned ' + (res.scanned || 0) + ' file(s): ' + (res.updated || 0) + ' thumbnail(s) updated.');
+        return;
+      }
+      const base = state.apiBase != null ? state.apiBase : '';
+      let handled = false;
+      try {
+        const res = await fetch(base + '/server/k2/thumbnails/rescan', { method: 'POST', cache: 'no-store' });
+        if (res.ok) {
+          const d = await res.json();
+          const info = (d && d.result && d.result.rescan) || (d && d.result) || {};
+          state.thumbScanStatus = info;
+          handled = true;
+          if ((info.updated || 0) > 0) {
+            showAiToast('success', 'Updated thumbnails for ' + info.updated + ' G-code file(s). Refresh Jobs list if needed.');
+          } else {
+            showAiToast('info', 'All ' + (info.total || 0) + ' G-code file(s) already up to date.');
+          }
+        }
+      } catch (_) {}
+
+      if (!handled) {
+        // Fallback when k2_extras is not installed: trigger Moonraker metascan on missing-thumb G-codes
+        const listRes = await fetch(base + '/server/files/list?root=gcodes', { cache: 'no-store' });
+        if (!listRes.ok) throw new Error('HTTP ' + listRes.status);
+        const listData = await listRes.json();
+        const files = (Array.isArray(listData.result) ? listData.result : [])
+          .filter(function (f) { return /\.(gcode|gco|g)$/i.test(f.path || ''); });
+        let scanned = 0;
+        let updated = 0;
+        for (let i = 0; i < files.length; i++) {
+          const fp = files[i].path;
+          try {
+            const mRes = await fetch(base + '/server/files/metadata?filename=' + encodeURIComponent(fp), { cache: 'no-store' });
+            const mData = mRes.ok ? await mRes.json() : null;
+            const thumbs = mData && mData.result && mData.result.thumbnails;
+            if (Array.isArray(thumbs) && thumbs.length > 0) continue;
+            scanned++;
+            const sRes = await fetch(base + '/server/files/metascan?filename=' + encodeURIComponent(fp), { method: 'POST', cache: 'no-store' });
+            if (sRes.ok) {
+              const sData = await sRes.json();
+              if (sData && sData.result && Array.isArray(sData.result.thumbnails) && sData.result.thumbnails.length > 0) {
+                updated++;
+              }
+            }
+          } catch (_) {}
+        }
+        state.thumbScanStatus = { total: files.length, scanned: scanned, updated: updated };
+        if (updated > 0) {
+          showAiToast('success', 'Extracted thumbnails for ' + updated + ' of ' + scanned + ' scanned file(s).');
+        } else if (scanned === 0) {
+          showAiToast('info', 'All ' + files.length + ' G-code file(s) already have thumbnails.');
+        } else {
+          showAiToast('warn', 'Scanned ' + scanned + ' file(s), no new thumbnails found. Re-run install.sh to apply the metadata.py fix.');
+        }
+      }
+    } catch (err) {
+      showAiToast('error', 'Thumbnail rescan failed: ' + (err && err.message ? err.message : String(err)));
+    } finally {
+      state.thumbScanBusy = false;
+      renderAiCard();
+    }
   }
 
   async function fetchHistoryTotals() {
@@ -1860,6 +1954,8 @@
     state.printModal.selectedFile = filename;
     state.printModal.metaError = null;
     state.printModal.fileTools = [];
+    state.printModal.fileThumbUrl = null;
+    state.printModal.fileMeta = null;
     renderModal();
 
     const units = buildUnifiedUnits().filter(function (u) { return u.connected; });
@@ -1869,6 +1965,8 @@
     });
 
     let tools = [];
+    let thumbUrl = null;
+    let fileMeta = null;
     const mock = getMockBridge();
     try {
       let meta = null;
@@ -1883,6 +1981,13 @@
         }
       }
       if (meta) {
+        thumbUrl = resolveGcodeThumbUrl(filename, meta);
+        fileMeta = {
+          slicer: meta.slicer || null,
+          slicerVersion: meta.slicer_version || null,
+          estimatedTime: meta.estimated_time || null,
+          layerCount: meta.layer_count || null,
+        };
         const rawTypes = Array.isArray(meta.filament_type)
           ? meta.filament_type
           : typeof meta.filament_type === 'string'
@@ -1911,6 +2016,8 @@
 
     if (!state.printModal || state.printModal.selectedFile !== filename) return;
     state.printModal.fileTools = tools;
+    state.printModal.fileThumbUrl = thumbUrl;
+    state.printModal.fileMeta = fileMeta;
 
     // Auto-match slicer tools to physical CFS slots by material type & color
     const mappings = {};
@@ -3132,6 +3239,19 @@
       html += '<div class="cfs-tool-row"><span style="font-size:11.5px;color:var(--cfs-text-muted);">Storage metrics unavailable (re-run install.sh to install k2_extras).</span></div>';
     }
 
+    // 1b. G-code Thumbnails (Creality Slicer / Creality Print)
+    html += '<div class="cfs-sec-title">G-code Thumbnails (Creality Slicer Fix)</div>';
+    html += '<div class="cfs-tool-row" style="justify-content:space-between;">';
+    let thumbNote = 'Re-extract missing Creality Print / Slicer thumbnails for Fluidd.';
+    if (state.thumbScanStatus) {
+      const ts = state.thumbScanStatus;
+      thumbNote = 'Last scan: ' + (ts.updated || 0) + ' updated (' + (ts.total || 0) + ' total G-code' + ((ts.total || 0) === 1 ? '' : 's') + ').';
+    }
+    html += '  <span style="font-size:11.5px;color:var(--cfs-text-muted);">' + esc(thumbNote) + '</span>';
+    html += '  <button class="cfs-btn cfs-btn-sm" data-action="rescan-thumbs" ' + (state.thumbScanBusy ? 'disabled' : '') + '>' +
+      (state.thumbScanBusy ? 'Scanning...' : 'Rescan Thumbnails') + '</button>';
+    html += '</div>';
+
     // 2. K2 / CFS Error Code Decoder
     html += '<div class="cfs-sec-title">K2 / CFS Error Code Decoder</div>';
     if (state.lastK2Error) {
@@ -3405,6 +3525,25 @@
       });
       html += '      </select>';
       html += '    </div>';
+
+      if (pm.fileThumbUrl || pm.fileMeta) {
+        const fm = pm.fileMeta || {};
+        const metaBits = [];
+        if (fm.slicer) metaBits.push(fm.slicer + (fm.slicerVersion ? ' ' + fm.slicerVersion : ''));
+        if (fm.estimatedTime) metaBits.push('Est. ' + fmtDuration(fm.estimatedTime));
+        if (fm.layerCount) metaBits.push(fm.layerCount + ' layers');
+        html += '    <div style="display:flex;align-items:center;gap:12px;padding:8px 10px;margin-bottom:10px;border-radius:6px;background:rgba(128,128,128,0.1);border:1px solid rgba(128,128,128,0.18);">';
+        if (pm.fileThumbUrl) {
+          html += '      <img src="' + esc(pm.fileThumbUrl) + '" alt="G-code preview" style="width:64px;height:64px;object-fit:contain;border-radius:4px;background:rgba(0,0,0,0.25);flex-shrink:0;" onerror="this.style.display=\'none\'" />';
+        }
+        html += '      <div style="min-width:0;flex:1;">';
+        html += '        <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(pm.selectedFile || '') + '">' + esc(pm.selectedFile || '') + '</div>';
+        if (metaBits.length > 0) {
+          html += '        <div style="font-size:11px;color:var(--cfs-text-muted);margin-top:2px;">' + esc(metaBits.join(' · ')) + '</div>';
+        }
+        html += '      </div>';
+        html += '    </div>';
+      }
 
       html += '    <div class="cfs-field">';
       html += '      <label>Slicer Tool &rarr; CFS Slot Mapping</label>';
@@ -3979,6 +4118,9 @@
       }
       case 'refresh-timelapses':
         fetchTimelapses();
+        break;
+      case 'rescan-thumbs':
+        rescanGcodeThumbnails();
         break;
       case 'tl-play': {
         const v = state.timelapses[Number(btn.getAttribute('data-idx'))];

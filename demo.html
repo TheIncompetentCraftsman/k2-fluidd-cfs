@@ -139,10 +139,31 @@
         ];
       },
       async getGcodeMeta(file) {
+        const sampleThumb = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="8" fill="#1e2430"/><path d="M22 66L48 22L74 66Z" fill="#42a5f5" opacity="0.9"/><path d="M36 66L56 34L74 66Z" fill="#90caf9" opacity="0.85"/></svg>');
         if (file.indexOf('multicolor') !== -1) {
-          return { filament_type: ['PETG', 'PLA'], filament_colors: ['#000000', '#ffffff'] };
+          return {
+            slicer: 'Creality Print',
+            slicer_version: '6.0.2',
+            estimated_time: 7440,
+            layer_count: 180,
+            filament_type: ['PETG', 'PLA'],
+            filament_colors: ['#000000', '#ffffff'],
+            thumbnails: [{ width: 300, height: 300, size: 6040, relative_path: sampleThumb }]
+          };
         }
-        return { filament_type: ['PETG'], filament_colors: ['#000000'] };
+        return {
+          slicer: 'Creality Print',
+          slicer_version: '6.0.2',
+          estimated_time: 3120,
+          layer_count: 94,
+          filament_type: ['PETG'],
+          filament_colors: ['#000000'],
+          thumbnails: [{ width: 96, height: 96, size: 1976, relative_path: sampleThumb }]
+        };
+      },
+      async rescanThumbnails() {
+        logWire('POST /server/k2/thumbnails/rescan');
+        return { total: 3, scanned: 2, updated: 2, skipped: 1, errors: 0 };
       },
       async startPrint(file, mappings, gcode) {
         logWire('START MAPPED PRINT: ' + file + '\nMappings: ' + JSON.stringify(mappings) + '\nPre-print G-code:\n' + gcode.join('\n'));
