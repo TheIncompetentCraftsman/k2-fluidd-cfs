@@ -1,9 +1,9 @@
-# K2 Plus CFS & AI/Calibration Dashboard Cards for Fluidd
+# K2 Plus CFS & AI/Print Controls for Fluidd
 
 A lightweight, self-contained Fluidd drop-in script for the **Creality K2 Plus** (`http://<printer-ip>:4408`). Adds **two** native Fluidd-styled dashboard cards without replacing or rebuilding Fluidd:
 
 1. **CFS Filament System** — Live CFS units (`T1`–`T4`), External Spool Holder (`Box 0`), CFS settings, full filament slot editor, and safe Load/Unload/Scan RFID controls.
-2. **K2 AI & Calibration** — Separate tile for AI camera detection toggles & sensitivity, Waste Chute Blockage detection, Auto Pressure Advance, Flow Ratio calibration, Heated Bed Deformation calibration, Smart Chamber Light, and Power-Loss Recovery.
+2. **K2 AI & Print Controls** — Separate tile for AI camera detection switches (`aiSw`, `aiDetection`, `aiPausePrint`, `aiFirstFloor`) and core printer controls (`Chamber Light`, `Power-Loss Recovery`, `Filament Runout`, and `Time-Lapse Video`).
 
 Connects directly from your browser to both **Moonraker** (`:4408` / `:7125`) and Creality's local WebSocket (**port `9999`**).
 
@@ -51,21 +51,19 @@ This restores your original `/usr/share/fluidd/index.html` from `/usr/share/flui
   - **Scan RFID** (`BOX_INFO_REFRESH ADDR=<1-4> NUM=15`)
   - **Clear Error** (`cleanErr` + `BOX_ERROR_CLEAR`)
 
-### 2. K2 AI & Calibration Card (Separate Dashboard Tile)
+### 2. K2 AI & Print Controls Card (Separate Dashboard Tile)
 - **AI Camera Detection** (via port `9999`):
-  - **AI Detection Sensitivity** (`aiMode`: Low / Med / High)
   - **AI Master Switch** (`aiSw`)
-  - **Spaghetti / Print Failure Detection** (`aiDetection`)
+  - **Spaghetti / Failure Detection** (`aiDetection`)
   - **Pause on Failure** (`aiPausePrint`)
   - **First-Layer Check** (`aiFirstFloor`)
-  - **Waste Chute Blockage Detection** (`waste_Switch`)
-- **Calibration & Print Settings**:
-  - **Auto Pressure Advance** (`flow_Em_Detect`)
-  - **Flow Ratio Calibration** (`flowDetect`) & **Flow Calibration Mode** (`flow_Detect_Mode`: Auto / Always)
-  - **Heated Bed Deformation Calibration** (`hotbedWaitSw`)
-  - **Smart Chamber Light** (`smartLightSw`)
+- **Printer Controls** (via port `9999`):
+  - **Chamber Light** (`lightSw`)
   - **Power-Loss Recovery** (`powerLossSw`)
+  - **Filament Runout Detection** (`materialDetect`)
+  - **Time-Lapse Video** (`videoElapse`)
 - Built-in **Port 9999 WebSocket debug log** (toggle via the `i` icon in the card header) to inspect live messages and acknowledgments.
+- *Note: Advanced calibration toggles (`aiMode` sensitivity, `waste_Switch`, Auto PA, Flow Ratio, Bed Deformation Calibration, Smart Light) are not exposed by Creality's Port `9999` `web-server` API on firmware `1.1.8.0` and remain touchscreen-only.*
 
 Both cards match Fluidd's Dark & Light themes, can be collapsed independently, and can be moved between **Left column**, **Right column**, and **Top full-width**.
 
