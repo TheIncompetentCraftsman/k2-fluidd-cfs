@@ -123,21 +123,16 @@
     materialsCatalog: [], // Array of { id, brand, type, name, minTemp, maxTemp, pressure }
     materialDb: Object.assign({}, BUILTIN_MATERIALS),
 
-    // AI & Calibration Settings (from Port 9999)
+    // AI & Printer Controls (confirmed Port 9999 keys)
     ai: {
       aiSw: null,             // 0/1 AI master switch
       aiDetection: null,      // 0/1 Spaghetti / print failure detection
       aiPausePrint: null,     // 0/1 Pause on AI detection
-      aiFirstFloor: null,     // 0/1 First layer AI check
-      aiMode: readPref('last_aiMode', null),                       // 0=Low, 1=Medium, 2=High
-      waste_Switch: readPref('last_waste_Switch', null),           // 0/1 Waste chute blockage detection
-      flow_Em_Detect: readPref('last_flow_Em_Detect', null),       // 0/1 Auto Pressure Advance
-      flowDetect: readPref('last_flowDetect', null),               // 0/1 Flow ratio calibration
-      flow_Detect_Mode: readPref('last_flow_Detect_Mode', null),   // 0=Auto, 1=Every print
-      hotbedWaitSw: readPref('last_hotbedWaitSw', null),           // 0/1 Heated bed deformation calibration
-      smartLightSw: readPref('last_smartLightSw', null),           // 0/1 Smart chamber light
-      powerLoss: null,        // 0/1 Power loss recovery
+      aiFirstFloor: null,     // 0/1 First-layer AI check
+      powerLoss: null,        // 0/1 Power-loss recovery (set: powerLossSw)
       lightSw: null,          // 0/1 Chamber light
+      materialDetect: null,   // 0/1 Filament runout detection
+      videoElapse: null,      // 0/1 Time-lapse recording
     },
     aiConfirmedKeys: {}, // Tracks which keys were explicitly confirmed by live WS 9999
 
@@ -567,21 +562,15 @@
 
   function ingestAiFields(obj) {
     if (!obj || typeof obj !== 'object') return;
-    // Map both camelCase & snake_case / nested ai_control variants
     const mapPairs = [
       ['aiSw', ['aiSw', 'switch']],
       ['aiDetection', ['aiDetection', 'detection']],
       ['aiPausePrint', ['aiPausePrint', 'pausePrint']],
       ['aiFirstFloor', ['aiFirstFloor', 'firstFloor']],
-      ['aiMode', ['aiMode', 'ai_mode']],
-      ['waste_Switch', ['waste_Switch', 'wasteSwitch', 'waste_switch']],
-      ['flow_Em_Detect', ['flow_Em_Detect', 'flowEmDetect', 'flow_em_detect']],
-      ['flowDetect', ['flowDetect', 'flow_detect']],
-      ['flow_Detect_Mode', ['flow_Detect_Mode', 'flowDetectMode', 'flow_detect_mode']],
-      ['hotbedWaitSw', ['hotbedWaitSw', 'hotbed_wait_sw']],
-      ['smartLightSw', ['smartLightSw', 'smart_light_sw']],
       ['powerLoss', ['powerLoss', 'powerLossSw']],
       ['lightSw', ['lightSw', 'light_sw']],
+      ['materialDetect', ['materialDetect']],
+      ['videoElapse', ['videoElapse']],
     ];
 
     for (let i = 0; i < mapPairs.length; i++) {
@@ -594,7 +583,6 @@
           if (Number.isFinite(val)) {
             state.ai[targetKey] = val;
             state.aiConfirmedKeys[targetKey] = true;
-            writePref('last_' + targetKey, val);
           }
           break;
         }
@@ -691,19 +679,6 @@
     c9999Send({ method: 'get', params: { boxConfig: 1 } });
     c9999Send({ method: 'get', params: { boxsInfo: 1 } });
     c9999Send({ method: 'get', params: { reqMaterials: 1 } });
-    c9999Send({ method: 'get', params: { aiPre: 1 } });
-    c9999Send({
-      method: 'get',
-      params: {
-        aiMode: 1,
-        flowDetect: 1,
-        flow_Detect_Mode: 1,
-        flow_Em_Detect: 1,
-        waste_Switch: 1,
-        hotbedWaitSw: 1,
-        smartLightSw: 1,
-      },
-    });
   }
 
   function connectC9999() {
@@ -1066,17 +1041,13 @@
     }
     const numVal = Number(val);
     state.ai[key] = numVal;
-    writePref('last_' + key, numVal);
     const params = {};
     // Power loss uses powerLossSw for `set`, powerLoss in status dump
     const wireKey = key === 'powerLoss' ? 'powerLossSw' : key;
     params[wireKey] = numVal;
     c9999Send({ method: 'set', params: params });
-    setTimeout(function () {
-      c9999Send({ method: 'get', params: { aiPre: 1 } });
-    }, 400);
     renderAiCard();
-    showAiToast('success', label + ' updated.');
+    showAiToast('success', label + ' sent.');
   }
 
   function saveSlotEdit(form) {
@@ -1816,7 +1787,7 @@
   }
 
   // =========================================================================
-  // Render Card 2: Separate K2 AI & Calibration Settings Card
+  // Render Card 2: Separate K2 AI & Print Controls Card
   // =========================================================================
   function renderAiCard() {
     if (!aiCardEl) return;
@@ -1828,7 +1799,7 @@
     html += '<div class="cfs-header">';
     html += '  <div class="cfs-title-group" data-action="ai-collapse" title="Click to expand/collapse">';
     html += '    <span class="cfs-icon-btn" style="pointer-events:none;color:var(--cfs-text-muted)">' + ICONS.ai + '</span>';
-    html += '    <span class="cfs-title">K2 AI &amp; Calibration</span>';
+    html += '    <span class="cfs-title">K2 AI &amp; Print Controls</span>';
     html += '    <span class="cfs-status-dot ' + dotClass + '"></span>';
     html += '  </div>';
     html += '  <div class="cfs-header-actions">';
@@ -1842,7 +1813,7 @@
     html += '<div class="cfs-body">';
 
     if (offline) {
-      html += '<div class="cfs-banner cfs-banner-warn"><span>Creality WebSocket (port 9999) is offline — reconnect to view/edit K2 AI &amp; calibration settings.</span></div>';
+      html += '<div class="cfs-banner cfs-banner-warn"><span>Creality WebSocket (port 9999) is offline — reconnect to view/edit K2 AI &amp; print controls.</span></div>';
     }
     if (state.aiToast) {
       html += '<div class="cfs-banner cfs-banner-' + esc(state.aiToast.type) + '"><span>' + esc(state.aiToast.text) + '</span><button class="cfs-btn cfs-btn-sm" data-action="ai-dismiss-toast">Dismiss</button></div>';
@@ -1850,54 +1821,20 @@
 
     // Section 1: AI Camera Detection
     html += '<div class="cfs-sec-title">AI Camera Detection</div>';
-
-    // Sensitivity row (aiMode: 0=Low, 1=Medium, 2=High)
-    const sensVal = ai.aiMode;
-    html += '<div class="cfs-toggle-row" style="margin-bottom:7px;">';
-    html += '  <div class="cfs-toggle-label"><span class="cfs-toggle-name">AI Detection Sensitivity</span><span class="cfs-toggle-sub">aiMode (Low / Medium / High)</span></div>';
-    html += '  <div class="cfs-seg">';
-    [
-      { v: 0, lbl: 'Low' },
-      { v: 1, lbl: 'Med' },
-      { v: 2, lbl: 'High' },
-    ].forEach(function (opt) {
-      const active = sensVal !== null && Number(sensVal) === opt.v;
-      html += '<button class="cfs-seg-btn' + (active ? ' is-active' : '') + '" data-action="ai-seg" data-key="aiMode" data-val="' + opt.v + '" data-label="AI Sensitivity (' + opt.lbl + ')" ' + (offline ? 'disabled' : '') + '>' + opt.lbl + '</button>';
-    });
-    html += '  </div>';
-    html += '</div>';
-
     html += '<div class="cfs-settings-grid">';
     html += renderSwitchRow('AI Master Switch', 'aiSw', ai.aiSw, 'ai-toggle', 'aiSw', offline);
     html += renderSwitchRow('Spaghetti / Failure', 'aiDetection', ai.aiDetection, 'ai-toggle', 'aiDetection', offline);
     html += renderSwitchRow('Pause on Failure', 'aiPausePrint', ai.aiPausePrint, 'ai-toggle', 'aiPausePrint', offline);
     html += renderSwitchRow('First-Layer Check', 'aiFirstFloor', ai.aiFirstFloor, 'ai-toggle', 'aiFirstFloor', offline);
-    html += renderSwitchRow('Waste Chute Blockage', 'waste_Switch', ai.waste_Switch, 'ai-toggle', 'waste_Switch', offline);
     html += '</div>';
 
-    // Section 2: Calibration & Print Assistance
-    html += '<div class="cfs-sec-title">Calibration &amp; Print Settings</div>';
+    // Section 2: Printer Controls
+    html += '<div class="cfs-sec-title">Printer Controls</div>';
     html += '<div class="cfs-settings-grid">';
-    html += renderSwitchRow('Auto Pressure Advance', 'flow_Em_Detect', ai.flow_Em_Detect, 'ai-toggle', 'flow_Em_Detect', offline);
-    html += renderSwitchRow('Flow Ratio Calibration', 'flowDetect', ai.flowDetect, 'ai-toggle', 'flowDetect', offline);
-    html += renderSwitchRow('Bed Deformation Cal.', 'hotbedWaitSw', ai.hotbedWaitSw, 'ai-toggle', 'hotbedWaitSw', offline);
-    html += renderSwitchRow('Smart Chamber Light', 'smartLightSw', ai.smartLightSw, 'ai-toggle', 'smartLightSw', offline);
+    html += renderSwitchRow('Chamber Light', 'lightSw', ai.lightSw, 'ai-toggle', 'lightSw', offline);
     html += renderSwitchRow('Power-Loss Recovery', 'powerLoss', ai.powerLoss, 'ai-toggle', 'powerLoss', offline);
-    html += '</div>';
-
-    // Flow Detection Mode selector (when flowDetect is used)
-    const flowMode = ai.flow_Detect_Mode;
-    html += '<div class="cfs-toggle-row">';
-    html += '  <div class="cfs-toggle-label"><span class="cfs-toggle-name">Flow Calibration Mode</span><span class="cfs-toggle-sub">flow_Detect_Mode</span></div>';
-    html += '  <div class="cfs-seg">';
-    [
-      { v: 0, lbl: 'Auto' },
-      { v: 1, lbl: 'Always' },
-    ].forEach(function (opt) {
-      const active = flowMode !== null && Number(flowMode) === opt.v;
-      html += '<button class="cfs-seg-btn' + (active ? ' is-active' : '') + '" data-action="ai-seg" data-key="flow_Detect_Mode" data-val="' + opt.v + '" data-label="Flow Calibration Mode (' + opt.lbl + ')" ' + (offline ? 'disabled' : '') + '>' + opt.lbl + '</button>';
-    });
-    html += '  </div>';
+    html += renderSwitchRow('Filament Runout', 'materialDetect', ai.materialDetect, 'ai-toggle', 'materialDetect', offline);
+    html += renderSwitchRow('Time-Lapse Video', 'videoElapse', ai.videoElapse, 'ai-toggle', 'videoElapse', offline);
     html += '</div>';
 
     if (state.aiShowDebug) {
