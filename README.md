@@ -5,14 +5,14 @@ A lightweight, self-contained dashboard card that adds Creality Filament System 
 ## Quick Install (Directly from GitHub on Your K2 Plus)
 
 1. Enable root SSH on your K2 Plus touchscreen (**Settings → General → Root Account Information**; default login is `root` / `creality_2024`).
-2. SSH into your K2 Plus (`ssh root@<your-k2-ip>`) and run **one** of these commands:
+2. SSH into your K2 Plus (`ssh root@<your-k2-ip>`) and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
+wget --no-check-certificate -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
 ```
-Or with BusyBox `wget`:
+*(Stock K2 Plus uses BusyBox `wget` and does not include `curl`. If your BusyBox `wget` doesn't support HTTPS, use `python3` instead:)*
 ```sh
-wget -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
+python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh',context=ssl._create_unverified_context()).read().decode())" | sh
 ```
 
 3. Open Fluidd (`http://<your-k2-ip>:4408`) and hard-refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`).
@@ -22,11 +22,7 @@ Re-run the exact same install command above — it updates `/usr/share/fluidd/cf
 
 ### Uninstall
 ```sh
-curl -fsSL https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh -s -- uninstall
-```
-Or with `wget`:
-```sh
-wget -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh -s -- uninstall
+wget --no-check-certificate -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh -s -- uninstall
 ```
 This restores your original `/usr/share/fluidd/index.html` from `/usr/share/fluidd/index.html.cfs-bak` and removes `cfs-card.js` and `cfs-materials.json`.
 

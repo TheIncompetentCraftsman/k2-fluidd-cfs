@@ -3,12 +3,12 @@
 # Compatible with OpenWrt / BusyBox /bin/ash on Creality K2 Plus.
 #
 # One-line install directly from GitHub on your K2 Plus (via SSH as root):
-#   curl -fsSL https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
-#   # or with BusyBox wget:
 #   wget -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
+#   # or if BusyBox wget has SSL cert issues:
+#   wget --no-check-certificate -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh
 #
 # One-line uninstall:
-#   curl -fsSL https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh -s -- uninstall
+#   wget -qO- https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh | sh -s -- uninstall
 #
 # Local usage (if cloned / copied onto printer):
 #   sh install.sh
@@ -40,13 +40,27 @@ download_file() {
   url="$1"
   dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url" -o "$dest"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" "$url"
-  else
-    echo "Error: neither curl nor wget is available to download $url" >&2
-    exit 1
+    curl -fsSL "$url" -o "$dest" && return 0
   fi
+  if command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url" 2>/dev/null && return 0
+    wget --no-check-certificate -qO "$dest" "$url" 2>/dev/null && return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$url" "$dest" <<'PYDL' && return 0
+import ssl, sys, urllib.request
+url, dest = sys.argv[1], sys.argv[2]
+try:
+    with urllib.request.urlopen(url, timeout=20) as r, open(dest, "wb") as f:
+        f.write(r.read())
+except Exception:
+    ctx = ssl._create_unverified_context()
+    with urllib.request.urlopen(url, timeout=20, context=ctx) as r, open(dest, "wb") as f:
+        f.write(r.read())
+PYDL
+  fi
+  echo "Error: could not download $url (tried curl, wget, and python3)" >&2
+  exit 1
 }
 
 if [ ! -f "$INDEX_HTML" ]; then
