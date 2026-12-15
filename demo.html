@@ -162,7 +162,7 @@
         };
       },
       async rescanThumbnails() {
-        logWire('POST /server/k2/thumbnails/rescan');
+        logWire('POST /server/files/metascan (mock batch)');
         return { total: 3, scanned: 2, updated: 2, skipped: 1, errors: 0 };
       },
       async startPrint(file, mappings, gcode) {

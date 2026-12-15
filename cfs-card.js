@@ -721,56 +721,37 @@
         return;
       }
       const base = state.apiBase != null ? state.apiBase : '';
-      let handled = false;
-      try {
-        const res = await fetch(base + '/server/k2/thumbnails/rescan', { method: 'POST', cache: 'no-store' });
-        if (res.ok) {
-          const d = await res.json();
-          const info = (d && d.result && d.result.rescan) || (d && d.result) || {};
-          state.thumbScanStatus = info;
-          handled = true;
-          if ((info.updated || 0) > 0) {
-            showAiToast('success', 'Updated thumbnails for ' + info.updated + ' G-code file(s). Refresh Jobs list if needed.');
-          } else {
-            showAiToast('info', 'All ' + (info.total || 0) + ' G-code file(s) already up to date.');
-          }
-        }
-      } catch (_) {}
-
-      if (!handled) {
-        // Fallback when k2_extras is not installed: trigger Moonraker metascan on missing-thumb G-codes
-        const listRes = await fetch(base + '/server/files/list?root=gcodes', { cache: 'no-store' });
-        if (!listRes.ok) throw new Error('HTTP ' + listRes.status);
-        const listData = await listRes.json();
-        const files = (Array.isArray(listData.result) ? listData.result : [])
-          .filter(function (f) { return /\.(gcode|gco|g)$/i.test(f.path || ''); });
-        let scanned = 0;
-        let updated = 0;
-        for (let i = 0; i < files.length; i++) {
-          const fp = files[i].path;
-          try {
-            const mRes = await fetch(base + '/server/files/metadata?filename=' + encodeURIComponent(fp), { cache: 'no-store' });
-            const mData = mRes.ok ? await mRes.json() : null;
-            const thumbs = mData && mData.result && mData.result.thumbnails;
-            if (Array.isArray(thumbs) && thumbs.length > 0) continue;
-            scanned++;
-            const sRes = await fetch(base + '/server/files/metascan?filename=' + encodeURIComponent(fp), { method: 'POST', cache: 'no-store' });
-            if (sRes.ok) {
-              const sData = await sRes.json();
-              if (sData && sData.result && Array.isArray(sData.result.thumbnails) && sData.result.thumbnails.length > 0) {
-                updated++;
-              }
+      const listRes = await fetch(base + '/server/files/list?root=gcodes', { cache: 'no-store' });
+      if (!listRes.ok) throw new Error('HTTP ' + listRes.status);
+      const listData = await listRes.json();
+      const files = (Array.isArray(listData.result) ? listData.result : [])
+        .filter(function (f) { return /\.(gcode|gco|g)$/i.test(f.path || ''); });
+      let scanned = 0;
+      let updated = 0;
+      for (let i = 0; i < files.length; i++) {
+        const fp = files[i].path;
+        try {
+          const mRes = await fetch(base + '/server/files/metadata?filename=' + encodeURIComponent(fp), { cache: 'no-store' });
+          const mData = mRes.ok ? await mRes.json() : null;
+          const thumbs = mData && mData.result && mData.result.thumbnails;
+          if (Array.isArray(thumbs) && thumbs.length > 0) continue;
+          scanned++;
+          const sRes = await fetch(base + '/server/files/metascan?filename=' + encodeURIComponent(fp), { method: 'POST', cache: 'no-store' });
+          if (sRes.ok) {
+            const sData = await sRes.json();
+            if (sData && sData.result && Array.isArray(sData.result.thumbnails) && sData.result.thumbnails.length > 0) {
+              updated++;
             }
-          } catch (_) {}
-        }
-        state.thumbScanStatus = { total: files.length, scanned: scanned, updated: updated };
-        if (updated > 0) {
-          showAiToast('success', 'Extracted thumbnails for ' + updated + ' of ' + scanned + ' scanned file(s).');
-        } else if (scanned === 0) {
-          showAiToast('info', 'All ' + files.length + ' G-code file(s) already have thumbnails.');
-        } else {
-          showAiToast('warn', 'Scanned ' + scanned + ' file(s), no new thumbnails found. Re-run install.sh to apply the metadata.py fix.');
-        }
+          }
+        } catch (_) {}
+      }
+      state.thumbScanStatus = { total: files.length, scanned: scanned, updated: updated };
+      if (updated > 0) {
+        showAiToast('success', 'Extracted thumbnails for ' + updated + ' of ' + scanned + ' scanned file(s). Refresh Jobs list if needed.');
+      } else if (scanned === 0) {
+        showAiToast('info', 'All ' + files.length + ' G-code file(s) already have thumbnails.');
+      } else {
+        showAiToast('warn', 'Scanned ' + scanned + ' file(s), no new thumbnails found.');
       }
     } catch (err) {
       showAiToast('error', 'Thumbnail rescan failed: ' + (err && err.message ? err.message : String(err)));

@@ -748,8 +748,8 @@ path, bak = sys.argv[1], sys.argv[2]
 with open(path, "r", encoding="utf-8") as f:
     src = f.read()
 
-BEGIN_MARKER = "# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v1"
-END_MARKER = "# END K2-FLUIDD-THUMBNAIL-PATCH v1"
+BEGIN_MARKER = "# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v2"
+END_MARKER = "# END K2-FLUIDD-THUMBNAIL-PATCH v2"
 
 if BEGIN_MARKER in src and END_MARKER in src:
     print("  Moonraker metadata.py already patched for Creality thumbnails.")
@@ -764,7 +764,7 @@ src = re.sub(
 )
 
 PATCH_BLOCK = '''
-# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v1
+# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v2
 def _k2_apply_thumbnail_patch():
     import base64 as _k2_b64
     import os as _k2_os
@@ -838,16 +838,43 @@ def _k2_apply_thumbnail_patch():
             _k2_identify._k2_patched = True
             _prusa.identify = classmethod(_k2_identify)
 
-    _k2_thumb_patterns = (
-        _k2_re.compile(
-            r";\\s*(thumbnail(?:_[A-Za-z0-9]+)?)\\s+begin\\s+(\\d+)\\s*[xX*]\\s*(\\d+)\\s+(\\d+)[^\\r\\n]*\\r?\\n(.*?);\\s*\\1\\s+end",
-            _k2_re.DOTALL | _k2_re.IGNORECASE,
-        ),
-        _k2_re.compile(
-            r";\\s*(png|jpg|jpeg)\\s+begin\\s+(\\d+)\\s*[*xX]\\s*(\\d+)\\s+(\\d+)[^\\r\\n]*\\r?\\n(.*?);\\s*\\1\\s+end",
-            _k2_re.DOTALL | _k2_re.IGNORECASE,
-        ),
+    _k2_begin_re = _k2_re.compile(
+        r"^;\\s*(thumbnail(?:_[A-Za-z0-9]+)?|png|jpg|jpeg)\\s+begin\\s+(\\d+)\\s*[xX*]\\s*(\\d+)\\s+(\\d+)",
+        _k2_re.IGNORECASE,
     )
+    _k2_end_re = _k2_re.compile(
+        r"^;\\s*(thumbnail(?:_[A-Za-z0-9]+)?|png|jpg|jpeg)\\s+end\\b",
+        _k2_re.IGNORECASE,
+    )
+
+    def _k2_scan_blocks(text):
+        _blocks = []
+        _cur = None
+        for _raw in text.splitlines():
+            _s = _raw.strip()
+            if not _s.startswith(";"):
+                if _cur is not None:
+                    _cur = None
+                continue
+            if _cur is None:
+                _bm = _k2_begin_re.match(_s)
+                if _bm:
+                    _cur = (
+                        _bm.group(1).lower(),
+                        int(_bm.group(2)),
+                        int(_bm.group(3)),
+                        [],
+                    )
+            else:
+                _em = _k2_end_re.match(_s)
+                if _em and _em.group(1).lower() == _cur[0]:
+                    _blocks.append((_cur[0], _cur[1], _cur[2], "".join(_cur[3])))
+                    _cur = None
+                else:
+                    _payload = _s[1:].strip()
+                    if _payload:
+                        _cur[3].append(_payload)
+        return _blocks
 
     def _k2_extract_thumbnails(slicer_obj):
         _gcode_path = getattr(slicer_obj, "path", None) or getattr(
@@ -856,30 +883,21 @@ def _k2_apply_thumbnail_patch():
         if not _gcode_path or not _k2_os.path.isfile(_gcode_path):
             return None
 
-        _chunks = []
+        _blocks = []
         for _attr in ("header_data", "footer_data"):
             _val = getattr(slicer_obj, _attr, None)
             if isinstance(_val, str) and _val:
-                _chunks.append(_val)
+                _blocks.extend(_k2_scan_blocks(_val))
 
-        def _find_matches(text_list):
-            _found = []
-            for _txt in text_list:
-                for _pat in _k2_thumb_patterns:
-                    for _m in _pat.finditer(_txt):
-                        _found.append(_m)
-            return _found
-
-        _matches = _find_matches(_chunks)
-        if not _matches:
+        if not _blocks:
             try:
                 with open(_gcode_path, "r", encoding="utf-8", errors="ignore") as _f:
                     _head = _f.read(2 * 1024 * 1024)
-                _matches = _find_matches([_head])
+                _blocks = _k2_scan_blocks(_head)
             except OSError:
                 return None
 
-        if not _matches:
+        if not _blocks:
             return None
 
         _gcode_dir = _k2_os.path.dirname(_gcode_path)
@@ -893,22 +911,7 @@ def _k2_apply_thumbnail_patch():
         _results = []
         _seen = set()
 
-        for _m in _matches:
-            _tag = (_m.group(1) or "").lower()
-            try:
-                _w = int(_m.group(2))
-                _h = int(_m.group(3))
-            except (TypeError, ValueError):
-                continue
-            _body = _m.group(5) or ""
-            _b64_parts = []
-            for _line in _body.splitlines():
-                _s = _line.strip()
-                if _s.startswith(";"):
-                    _s = _s[1:].strip()
-                if _s:
-                    _b64_parts.append(_s)
-            _b64_str = "".join(_b64_parts)
+        for _tag, _w, _h, _b64_str in _blocks:
             if not _b64_str:
                 continue
             _pad = len(_b64_str) % 4
@@ -1034,7 +1037,7 @@ try:
     _k2_apply_thumbnail_patch()
 except Exception:
     pass
-# END K2-FLUIDD-THUMBNAIL-PATCH v1
+# END K2-FLUIDD-THUMBNAIL-PATCH v2
 '''
 
 main_anchor = re.search(r'^if\s+__name__\s*==\s*[\'"]__main__[\'"]\s*:', src, flags=re.MULTILINE)
@@ -1072,11 +1075,11 @@ PYTHUMB
 fi
 
 # =========================================================================
-# Part 4: K2 Extras Moonraker Component (Timelapses + Disk + Thumb Rescan)
+# Part 4: K2 Extras Moonraker Component (Timelapses + Disk Metrics)
 # =========================================================================
 if [ "${CAMERA_ONLY:-0}" != "1" ] && [ "${SKIP_EXTRAS:-0}" != "1" ]; then
   echo ""
-  echo "Configuring K2 Extras (timelapse viewer, UDISK metrics & thumbnail rescan)..."
+  echo "Configuring K2 Extras (timelapse viewer + UDISK storage metrics)..."
 
   # Symlink K2 timelapse video directory into Fluidd static root (read-only serving)
   if [ -d "$TIMELAPSE_SRC_DIR" ] && [ ! -e "$TARGET_TL_LINK" ]; then

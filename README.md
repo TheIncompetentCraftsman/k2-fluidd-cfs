@@ -9,7 +9,7 @@ A lightweight, self-contained Fluidd drop-in mod for the **Creality K2 Plus** (`
    - **Timelapses**: Browse, play in-browser, download, and delete recorded K2 `.mp4` time-lapse videos directly from Fluidd (via the optional standalone `k2_extras.py` Moonraker component).
    - **Health & Errors**: Live `/mnt/UDISK` free-space meter & low-disk warnings, built-in **K2 / CFS Error Code Decoder** (live + searchable lookup), Moonraker print history totals, and hour-based **Maintenance Schedule** tracker.
 3. **Fluidd Native Camera Card Fix (Enhanced)** — Enables Fluidd's built-in **Camera** dashboard card, fullscreen view, and **Settings → Cameras** using the K2 Plus's local WebRTC stream (`:8000/call/webrtc_local`) via `/camera.html`, with fast LAN connect, Chamber Light toggle, toggleable mini telemetry HUD, digital zoom/pan, Picture-in-Picture (PiP), PNG snapshots, and auto-disconnect when the tab is hidden so Creality Print always has clean camera access.
-4. **Creality Slicer / Creality Print G-code Thumbnail Fix** — Patches Moonraker's `metadata.py` (with `.cfs-bak` backup & clean uninstall) so Fluidd extracts and displays thumbnails and slicer metadata from files uploaded by **Creality Print / Creality Slicer** (both `; thumbnail begin WxH` and legacy `; png begin` / `; jpg begin` blocks, plus OrcaSlicer/BambuStudio forks). Also includes automatic startup/upload rescanning and a one-click **Rescan Thumbnails** button in the Health & Errors tab so already-uploaded G-code files immediately get thumbnails without re-uploading.
+4. **Creality Slicer / Creality Print G-code Thumbnail Fix** — Patches Moonraker's `metadata.py` (with `.cfs-bak` backup & clean uninstall) so Fluidd extracts and displays thumbnails and slicer metadata from files uploaded by **Creality Print / Creality Slicer** (both `; thumbnail begin WxH` and legacy `; png begin` / `; jpg begin` blocks, plus OrcaSlicer/BambuStudio forks). Also includes a one-click **Rescan Thumbnails** button in the Health & Errors tab (using Moonraker's built-in `metascan` endpoint) so already-uploaded G-code files get thumbnails without re-uploading.
 
 Connects directly from your browser to both **Moonraker** (`:4408` / `:7125`) and Creality's local WebSocket (**port `9999`**).
 
@@ -49,7 +49,7 @@ This restores your original `/usr/share/fluidd/index.html`, `/usr/share/moonrake
 - Camera fix only: append `sh -s -- --camera-only`
 - Skip camera fix: append `sh -s -- --skip-camera`
 - Skip Creality thumbnail fix: append `sh -s -- --skip-thumbnails`
-- Skip `k2_extras.py` Moonraker component (timelapse/disk/thumbnail-rescan endpoints): append `sh -s -- --skip-extras`
+- Skip `k2_extras.py` Moonraker component (timelapse/disk endpoints): append `sh -s -- --skip-extras`
 
 ---
 
