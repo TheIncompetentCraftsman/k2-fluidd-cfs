@@ -1,6 +1,11 @@
-# K2 Plus CFS Dashboard Card for Fluidd
+# K2 Plus CFS & AI/Calibration Dashboard Cards for Fluidd
 
-A lightweight, self-contained dashboard card that adds Creality Filament System (CFS) status and controls directly to your K2 Plus Fluidd web UI (`http://<printer-ip>:4408`), without replacing or rebuilding Fluidd.
+A lightweight, self-contained Fluidd drop-in script for the **Creality K2 Plus** (`http://<printer-ip>:4408`). Adds **two** native Fluidd-styled dashboard cards without replacing or rebuilding Fluidd:
+
+1. **CFS Filament System** — Live CFS units (`T1`–`T4`), External Spool Holder (`Box 0`), CFS settings, full filament slot editor, and safe Load/Unload/Scan RFID controls.
+2. **K2 AI & Calibration** — Separate tile for AI camera detection toggles & sensitivity, Waste Chute Blockage detection, Auto Pressure Advance, Flow Ratio calibration, Heated Bed Deformation calibration, Smart Chamber Light, and Power-Loss Recovery.
+
+Connects directly from your browser to both **Moonraker** (`:4408` / `:7125`) and Creality's local WebSocket (**port `9999`**).
 
 ## Quick Install (Directly from GitHub on Your K2 Plus)
 
@@ -25,6 +30,47 @@ This restores your original `/usr/share/fluidd/index.html` from `/usr/share/flui
 
 ---
 
+## Features
+
+### 1. CFS Filament System Card
+- **CFS Settings** (via port `9999` `boxConfig`):
+  - **Insertion Detection** (`cAutoFeed`)
+  - **Startup Detection** (`cSelfTest`)
+  - **Auto-Refill** (`autoRefill`)
+- **All Connected CFS Units (`T1`–`T4`) + External Spool Holder (`Box 0`)**:
+  - Filament color spool swatch (contrast-aware borders for black & white spools)
+  - Brand, Type, Name, Nozzle Min/Max Temp (°C), Pressure Advance (PA), RFID/Manual/Loaded badges, and remaining % bar for RFID spools
+  - Internal temperature (°C) and color-coded humidity (% RH)
+  - Active non-identity tool remaps from `box.map` (e.g., `T2A → T1B`)
+- **Click-to-Edit Filament Modal** (via port `9999` `modifyMaterial`):
+  - Quick Preset picker populated from the printer's own filament catalog (`reqMaterials` + `/mnt/UDISK/creality/userdata/box/material_database.json`)
+  - Edit **Brand**, **Type**, **Filament Name**, **Color** (color picker + quick swatches + hex), **Min/Max Nozzle Temp**, and **PA (Pressure Advance)**
+  - Syncs directly with the K2 Plus touchscreen and Creality Print *(official encrypted Creality RFID slots with `editStatus: 0` remain read-only as enforced by firmware)*
+- **Safe Filament Controls** (inline confirmation + automatically locked while printing or paused):
+  - **Load / Unload** (native K2 `feedInOrOut` on port `9999`, with Moonraker `BOX_QUIT_MATERIAL` / `CR_BOX_*` G-code fallback)
+  - **Scan RFID** (`BOX_INFO_REFRESH ADDR=<1-4> NUM=15`)
+  - **Clear Error** (`cleanErr` + `BOX_ERROR_CLEAR`)
+
+### 2. K2 AI & Calibration Card (Separate Dashboard Tile)
+- **AI Camera Detection** (via port `9999`):
+  - **AI Detection Sensitivity** (`aiMode`: Low / Med / High)
+  - **AI Master Switch** (`aiSw`)
+  - **Spaghetti / Print Failure Detection** (`aiDetection`)
+  - **Pause on Failure** (`aiPausePrint`)
+  - **First-Layer Check** (`aiFirstFloor`)
+  - **Waste Chute Blockage Detection** (`waste_Switch`)
+- **Calibration & Print Settings**:
+  - **Auto Pressure Advance** (`flow_Em_Detect`)
+  - **Flow Ratio Calibration** (`flowDetect`) & **Flow Calibration Mode** (`flow_Detect_Mode`: Auto / Always)
+  - **Heated Bed Deformation Calibration** (`hotbedWaitSw`)
+  - **Smart Chamber Light** (`smartLightSw`)
+  - **Power-Loss Recovery** (`powerLossSw`)
+- Built-in **Port 9999 WebSocket debug log** (toggle via the `i` icon in the card header) to inspect live messages and acknowledgments.
+
+Both cards match Fluidd's Dark & Light themes, can be collapsed independently, and can be moved between **Left column**, **Right column**, and **Top full-width**.
+
+---
+
 ## Alternative: Deploy from a PC/Mac/Linux Computer
 
 ```sh
@@ -34,36 +80,6 @@ sh deploy-from-pc.sh <your-k2-ip>
 ```
 > `deploy-from-pc.sh` uses `scp -O` (legacy SCP) because K2 Plus Dropbear does not include `sftp-server`.
 
----
-
-## What It Shows
-
-- **Connected CFS units (`T1`–`T4`)** with firmware version, internal temperature (°C), and color-coded humidity (% RH)
-- **All 4 slots (`A`–`D`) per unit**:
-  - Filament color spool swatch (decodes Creality's 7-character `color_value` format like `0000000` / `0ffffff`, with contrast-aware borders for black & white spools)
-  - Material name resolved from live `box.same_material`, your printer's own `/mnt/UDISK/creality/userdata/box/material_database.json` (extracted automatically on install), and a built-in Creality/Generic material ID table
-  - Active/loaded slot badge (`Loaded`), RFID vs. `Manual` badge, vendor name, and remaining % bar (when reported by RFID)
-- **Active tool remaps** from `box.map` (only displays non-identity remaps, e.g., `T2A → T1B`)
-- **System flags**: CFS connection/enable status, Auto-Refill status, and filament runout alerts
-- **Real-time updates**: Moonraker WebSocket (`printer.objects.subscribe`) with low-overhead HTTP polling fallback (paused when tab is hidden)
-- **Native Fluidd look**: Automatically matches Fluidd's Dark & Light themes and lets you cycle placement (`Left` / `Right` / `Top full-width`) or collapse the card
-
-## Controls (With Safety Locks)
-
-All motion/filament controls require a 1-click inline confirmation and are **automatically locked** whenever `print_stats.state` is `printing` or `paused`:
-
-| Action | K2 Plus G-code Executed |
-| --- | --- |
-| **Load Slot** | Unloads active slot if needed, then `SAVE_GCODE_STATE` → `BOX_GO_TO_EXTRUDE_POS` → `CR_BOX_PRE_OPT` → `CR_BOX_EXTRUDE TNN=<slot>` → `CR_BOX_WASTE` → `CR_BOX_FLUSH TNN=<slot>` → `CR_BOX_END_OPT` → `BOX_MOVE_TO_SAFE_POS` → `RESTORE_GCODE_STATE` |
-| **Unload** | `BOX_QUIT_MATERIAL` (auto-detected via `/printer/gcode/help`, with `CR_BOX_CUT` + `CR_BOX_RETRUDE` fallback) |
-| **Scan RFID** | `BOX_INFO_REFRESH ADDR=<1-4> NUM=15` |
-| **Auto-Refill** | `BOX_ENABLE_AUTO_REFILL ENABLE=<0\|1>` |
-| **Clear Error** | `BOX_ERROR_CLEAR` |
-
 ## Firmware Updates
 
-K2 Plus OTA updates replace `/usr/share/fluidd/` (or switch A/B rootfs). After a firmware update, simply re-run the one-line install command above to re-apply the card.
-
-## Local Preview
-
-Open [demo.html](demo.html) in any browser to preview the card using sample K2 Plus `box` JSON data and simulate all controls without connecting to a printer.
+K2 Plus OTA updates replace `/usr/share/fluidd/` (or switch A/B rootfs). After a firmware update, simply re-run the one-line install command above.

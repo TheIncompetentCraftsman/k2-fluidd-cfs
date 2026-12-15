@@ -174,11 +174,24 @@ def add_item(item):
     name = str(base.get("name") or base.get("materialType") or "").strip()
     brand = str(base.get("brand") or "").strip()
     mtype = str(base.get("meterialType") or base.get("materialType") or base.get("type") or name).strip()
+    kv = item.get("kvParam") if isinstance(item.get("kvParam"), dict) else {}
+    def num(v):
+        try:
+            if isinstance(v, list) and v: v = v[0]
+            return float(v)
+        except Exception:
+            return None
+    min_t = num(base.get("minTemp")) or num(kv.get("nozzle_temperature_range_low")) or num(kv.get("nozzle_temperature"))
+    max_t = num(base.get("maxTemp")) or num(kv.get("nozzle_temperature_range_high")) or min_t
+    pa = num(base.get("pressure")) or num(kv.get("pressure_advance"))
     if name or mtype:
-        entry = {"name": name or mtype, "brand": brand or None, "type": mtype or name}
+        entry = {"id": fid, "name": name or mtype, "brand": brand or "Generic", "type": mtype or name}
+        if min_t: entry["minTemp"] = int(round(min_t))
+        if max_t: entry["maxTemp"] = int(round(max_t))
+        if pa is not None and pa > 0: entry["pressure"] = round(pa, 4)
         out[fid] = entry
-        if fid.isdigit() and len(fid) < 6:
-            out[fid.zfill(6)] = entry
+        if fid.isdigit() and len(fid) == 5:
+            out["0" + fid] = entry
 
 def walk(node):
     if isinstance(node, list):
