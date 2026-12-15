@@ -642,7 +642,8 @@
       keys.every(function (k) {
         return ['nozzleTemp', 'bedTemp0', 'bedTemp1', 'bedTemp2', 'boxTemp', 'curPosition', 'autohome', 'curZOffset', 'realTimeFlow', 'realTimeSpeed'].indexOf(k) !== -1;
       });
-    if (!isTickOnly) pushC9999Log('←', msg);
+    if (isTickOnly) return;
+    pushC9999Log('←', msg);
 
     if (msg.boxConfig && typeof msg.boxConfig === 'object') {
       state.boxConfig = Object.assign({}, state.boxConfig || {}, msg.boxConfig);
@@ -1538,7 +1539,6 @@
     syncThemeWithFluidd();
     renderCfsCard();
     renderAiCard();
-    renderModal();
   }
 
   // =========================================================================
@@ -2060,7 +2060,15 @@
     if (!field || field === 'preset') return;
     if (field === 'colorHexText') {
       const parsed = parseColorHex(ev.target.value);
-      if (parsed) state.editModal.colorHex = parsed;
+      if (parsed) {
+        state.editModal.colorHex = parsed;
+        const picker = modalEl && modalEl.querySelector('[data-modal-field="colorHex"]');
+        if (picker) picker.value = parsed;
+      }
+    } else if (field === 'colorHex') {
+      state.editModal.colorHex = ev.target.value;
+      const txt = modalEl && modalEl.querySelector('[data-modal-field="colorHexText"]');
+      if (txt) txt.value = ev.target.value.toUpperCase();
     } else {
       state.editModal[field] = ev.target.value;
     }
