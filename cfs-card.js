@@ -80,6 +80,63 @@
   const SLOT_LETTERS = ['A', 'B', 'C', 'D'];
   const UNIT_KEYS = ['T1', 'T2', 'T3', 'T4'];
 
+  const MATERIAL_DENSITY = {
+    PLA: 1.24, 'PLA-CF': 1.29, 'PLA-SILK': 1.24, PETG: 1.27, 'PETG-CF': 1.32,
+    ABS: 1.04, ASA: 1.07, TPU: 1.21, PA: 1.14, 'PA-CF': 1.20, PC: 1.20, PVA: 1.23,
+  };
+
+  const PREHEAT_PRESETS = [
+    { id: 'pla', label: 'PLA Ready', bed: 55, nozzle: 150, chamber: 0, soakMin: 0, desc: 'Bed 55°C · Nozzle 150°C' },
+    { id: 'petg', label: 'PETG Ready', bed: 75, nozzle: 150, chamber: 0, soakMin: 0, desc: 'Bed 75°C · Nozzle 150°C' },
+    { id: 'abs', label: 'ABS / ASA Soak', bed: 100, nozzle: 150, chamber: 55, soakMin: 15, desc: 'Bed 100°C · Chamber 55°C · 15m' },
+    { id: 'pa', label: 'PA / Nylon Soak', bed: 100, nozzle: 160, chamber: 60, soakMin: 20, desc: 'Bed 100°C · Chamber 60°C · 20m' },
+  ];
+
+  const DEFAULT_MAINT_ITEMS = [
+    { id: 'rods', name: 'Clean X Carbon Rods & Lube Y/Z Rails', intervalH: 100, tip: 'Wipe carbon rods with IPA (dry only, no grease on carbon). Light grease on Y/Z rods.' },
+    { id: 'ptfe', name: 'Inspect PTFE Tubes & CFS Hub', intervalH: 150, tip: 'Check for wear bends, dust in the 4-way hub, and smooth filament travel.' },
+    { id: 'nozzle', name: 'Check Nozzle Wear & Silicone Sock', intervalH: 200, tip: 'Inspect tip orifice and wipe heater block buildup (sooner for CF/GF filaments).' },
+    { id: 'cutter', name: 'Check / Replace Filament Cutter Blade', intervalH: 250, tip: 'Dull cutter blades cause CFS retract jams (FR2836/CM2784).' },
+    { id: 'filter', name: 'Replace Activated Carbon Air Filter', intervalH: 300, tip: 'Swap carbon filter cartridge inside the rear exhaust chamber.' },
+  ];
+
+  const K2_ERROR_CODES = {
+    FR2834: { title: 'CFS Filament Feeding Timeout', fix: 'Check spool tangles, PTFE bends, and ensure filament tip is cut cleanly at 45°.' },
+    FR2835: { title: 'CFS Filament Feed Resistance / Jam', fix: 'Inspect the CFS hub & extruder entry sensor for broken filament or debris.' },
+    FR2836: { title: 'CFS Filament Retract / Unload Failed', fix: 'Verify the filament cutter blade cut cleanly; manually release extruder latch and pull stuck tail.' },
+    FR2849: { title: 'Filament Runout / Break Detected', fix: 'Replace spool or clear broken piece in PTFE tube, then resume.' },
+    FO2831: { title: 'CFS Communication / Connection Lost', fix: 'Check the 485 data cable between printer and CFS; power-cycle CFS if needed.' },
+    CM2784: { title: 'CFS Buffer / Motor Overload', fix: 'Check for tangled spool, warped cardboard spool rim, or kinked PTFE tube.' },
+    CM2785: { title: 'CFS Extruder Filament Not Detected', fix: 'Verify extruder hall sensor and push filament manually until sensor triggers.' },
+    CM2788: { title: 'CFS Cutter Did Not Reset', fix: 'Check toolhead cutter lever for stuck filament stub or debris.' },
+    CM2789: { title: 'Waste Chute / Poop Blockage', fix: 'Clear purged filament from the rear waste chute and wiper silicone pad.' },
+    TC2841: { title: 'Chamber Heater Thermal Anomaly', fix: 'Ensure chamber door/lid are closed and chamber circulation fan is spinning.' },
+    TC2842: { title: 'Chamber Temperature Sensor Fault', fix: 'Check chamber thermistor wiring or restart Klipper firmware.' },
+    TE2564: { title: 'Nozzle Not Heating as Expected', fix: 'Check silicone sock, nozzle thermistor seating, and ceramic heater connector.' },
+    KEY2564: { title: 'Extruder Heating Fault', fix: 'Check hotend thermistor/heater connection and silicone sock.' },
+    KEY2509: { title: 'Bed Heating Fault', fix: 'Check heated bed thermistor and AC bed SSR wiring.' },
+    XS2001: { title: 'Homing / Endstop Trigger Fault', fix: 'Check for obstructions on X/Y rails or build plate, then re-home.' },
+    XS2002: { title: 'Z-Axis / Strain Gauge Probe Fault', fix: 'Clean nozzle tip and build plate surface before re-running leveling.' },
+  };
+
+  function decodeK2Error(rawCode, rawText) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (code && K2_ERROR_CODES[code]) {
+      return Object.assign({ code: code }, K2_ERROR_CODES[code]);
+    }
+    const text = String(rawText || '');
+    const m = /(FR\d{4}|FO\d{4}|CM\d{4}|TC\d{4}|TE\d{4}|XS\d{4}|KEY\d{4})/i.exec(code + ' ' + text);
+    if (m) {
+      const hit = m[1].toUpperCase();
+      if (K2_ERROR_CODES[hit]) return Object.assign({ code: hit }, K2_ERROR_CODES[hit]);
+    }
+    if (/^FR|^FO/.test(code)) return { code: code, title: 'CFS Filament / Feed Error', fix: 'Inspect CFS spool seating, PTFE routing, and extruder filament sensor, then Clear Error.' };
+    if (/^CM/.test(code)) return { code: code, title: 'CFS Motion / Buffer Error', fix: 'Check filament cutter lever, CFS buffer slider, and waste chute for jams.' };
+    if (/^TC|^TE/.test(code)) return { code: code, title: 'Thermal / Heater Error', fix: 'Verify heaters, thermistors, and chamber door/fans before restarting.' };
+    if (/^XS/.test(code)) return { code: code, title: 'Motion / Sensor Homing Error', fix: 'Check axes and build plate for obstructions, then home all axes.' };
+    return { code: code || 'ERR', title: text || 'K2 Printer Error', fix: 'Check printer touchscreen and Klipper console for details, then Clear Error.' };
+  }
+
   // =========================================================================
   // Persistent Preferences
   // =========================================================================
@@ -101,27 +158,76 @@
   // =========================================================================
   // Shared Application State
   // =========================================================================
+  const ORIG_DOC_TITLE = document.title || 'Fluidd';
+
+  const DEFAULT_ALERTS_CFG = {
+    tabTitle: true,
+    desktop: false,
+    sound: true,
+    onComplete: true,
+    onPause: true,
+    onError: true,
+    onHumidity: true,
+    humidityLimit: 50,
+    onSoakDone: true,
+  };
+
   const state = {
     // Moonraker
     apiBase: null,
     box: null,
     printState: 'standby',
+    prevPrintState: null,
+    printFilename: '',
+    printProgress: 0,
+    printDuration: 0,
+    filamentUsedMm: 0,
+    lastFilamentUsedMm: 0,
+    currentLayer: null,
+    totalLayers: null,
     extruderTemp: null,
     extruderTarget: null,
+    bedTemp: null,
+    bedTarget: null,
+    chamberObj: null,
+    chamberTemp: null,
+    chamberTarget: null,
+    speedFactor: 1.0,
     lastUpdated: null,
     mrWsConnected: false,
     loading: true,
     error: null,
     gcodeHelp: null,
+    printerObjects: [],
 
     // Creality Port 9999 WebSocket
     c9999Connected: false,
     c9999LastMsg: null,
     c9999Log: [],
-    boxConfig: null,    // { autoRefill, cAutoFeed, cSelfTest, cAutoUpdateFilament }
-    boxsInfo: null,     // { materialBoxs: [...], same_material: [...], enable }
+    lastK2Error: null,    // { code, raw, title, fix, ts }
+    boxConfig: null,      // { autoRefill, cAutoFeed, cSelfTest, cAutoUpdateFilament }
+    boxsInfo: null,       // { materialBoxs: [...], same_material: [...], enable }
     materialsCatalog: [], // Array of { id, brand, type, name, minTemp, maxTemp, pressure }
     materialDb: Object.assign({}, BUILTIN_MATERIALS),
+
+    // Persistent User Extras (Moonraker DB + localStorage fallback)
+    customPresets: readPref('custom_presets', []),
+    spoolWeights: readPref('spool_weights', {}), // { T1A: { remainG: 820, capacityG: 1000 } }
+    maintDone: readPref('maint_done', {}),       // { rods: 120.5 } (print hours when completed)
+    alertsCfg: Object.assign({}, DEFAULT_ALERTS_CFG, readPref('alerts_cfg', {})),
+    humidityAlertedAt: {},
+
+    // Extras Data (Disk, History, Timelapses, Soak Timer)
+    diskInfo: null,       // { path, total, used, free, percent, source }
+    historyTotals: null,  // { total_jobs, total_time, total_filament_used, longest_print }
+    timelapses: [],
+    timelapseLoading: false,
+    timelapseError: null,
+    timelapsePreview: null, // { filename, url }
+    soakTimer: null,      // { label, targetChamber, soakSec, startedAt, reachedAt, notified }
+    purgeTemp: readPref('purge_temp', 220),
+    purgeLen: readPref('purge_len', 50),
+    errorLookupQuery: '',
 
     // AI & Printer Controls (confirmed Port 9999 keys)
     ai: {
@@ -134,7 +240,7 @@
       materialDetect: null,   // 0/1 Filament runout detection
       videoElapse: null,      // 0/1 Time-lapse recording
     },
-    aiConfirmedKeys: {}, // Tracks which keys were explicitly confirmed by live WS 9999
+    aiConfirmedKeys: {},
 
     // UI State — CFS Card
     cfsCollapsed: readPref('cfs_collapsed', false),
@@ -145,14 +251,17 @@
     cfsToast: null,
     pendingConfirm: null,
 
-    // UI State — Slot Editor Modal
-    editModal: null, // { boxId, slotIdx, slotId, rfid, vendor, type, name, colorHex, minTemp, maxTemp, pressure, isRfidLocked }
+    // UI State — Modals
+    editModal: null,
+    printModal: null, // { loading, files, search, selectedFile, fileTools, mappings, autoLevel, useCfs, starting, metaError }
 
-    // UI State — AI & Calibration Card
+    // UI State — K2 Controls & Tools Card
     aiCollapsed: readPref('ai_collapsed', false),
     aiPlacement: readPref('ai_placement', 'right'),
+    aiTab: readPref('ai_tab', 'controls'), // 'controls' | 'tools' | 'timelapses' | 'health'
     aiShowDebug: readPref('ai_debug', false),
     aiToast: null,
+    aiPendingConfirm: null,
   };
 
   let cfsCardEl = null;
@@ -244,6 +353,433 @@
   function hasCommand(cmdName) {
     if (!state.gcodeHelp) return null;
     return Object.prototype.hasOwnProperty.call(state.gcodeHelp, cmdName.toUpperCase());
+  }
+
+  function fmtDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return h + 'h ' + m + 'm';
+    if (m > 0) return m + 'm';
+    return s + 's';
+  }
+
+  function fmtBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+    return n + ' B';
+  }
+
+  function mmToGrams(mm, matType) {
+    const t = String(matType || 'PLA').toUpperCase();
+    const density = MATERIAL_DENSITY[t] || MATERIAL_DENSITY[t.split('-')[0]] || 1.24;
+    const volCm3 = (Number(mm) || 0) * Math.PI * 0.875 * 0.875 / 1000;
+    return volCm3 * density;
+  }
+
+  function getActiveSlotObj() {
+    const units = buildUnifiedUnits().filter(function (u) { return u.connected; });
+    for (let i = 0; i < units.length; i++) {
+      const found = units[i].slots.find(function (s) { return s.active; });
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function buildRefillPairs(units) {
+    const groups = {};
+    const pairsBySlot = {};
+    const allSlots = [];
+    for (let i = 0; i < units.length; i++) {
+      if (!units[i].connected) continue;
+      for (let j = 0; j < units[i].slots.length; j++) {
+        const s = units[i].slots[j];
+        if (s.occupied) allSlots.push(s);
+      }
+    }
+    // Group by normalized material type + color (matches Creality auto-refill rule)
+    for (let i = 0; i < allSlots.length; i++) {
+      const s = allSlots[i];
+      if (!s.type || !s.colorHex) continue;
+      const key = String(s.type).toUpperCase() + '|' + s.colorHex.toLowerCase();
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(s.id);
+    }
+    Object.keys(groups).forEach(function (k) {
+      const ids = groups[k];
+      if (ids.length < 2) return;
+      for (let i = 0; i < ids.length; i++) {
+        pairsBySlot[ids[i]] = ids.filter(function (id) { return id !== ids[i]; });
+      }
+    });
+    return pairsBySlot;
+  }
+
+  function getTotalPrintHours() {
+    if (!state.historyTotals || !Number.isFinite(Number(state.historyTotals.total_time))) return 0;
+    return Number(state.historyTotals.total_time) / 3600;
+  }
+
+  function getOverdueMaintCount() {
+    const totalH = getTotalPrintHours();
+    if (totalH <= 0) return 0;
+    let overdue = 0;
+    for (let i = 0; i < DEFAULT_MAINT_ITEMS.length; i++) {
+      const item = DEFAULT_MAINT_ITEMS[i];
+      const lastH = Number(state.maintDone[item.id] || 0);
+      if (totalH - lastH >= item.intervalH) overdue++;
+    }
+    return overdue;
+  }
+
+  // =========================================================================
+  // Live Tab Title, Web Audio Chimes & Browser Notifications
+  // =========================================================================
+  let audioCtx = null;
+
+  function playChime(kind) {
+    if (!state.alertsCfg.sound) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(function () {});
+      const now = audioCtx.currentTime;
+      const notes = kind === 'error' || kind === 'warn'
+        ? [520, 390, 520]
+        : [523.25, 659.25, 783.99];
+      notes.forEach(function (freq, idx) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = kind === 'error' ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.13);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.13);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.13 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.13 + 0.22);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now + idx * 0.13);
+        osc.stop(now + idx * 0.13 + 0.24);
+      });
+    } catch (_) {}
+  }
+
+  function fireAlert(kind, title, body) {
+    playChime(kind);
+    if (state.alertsCfg.desktop && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(title, { body: body || '', tag: 'k2-fluidd-' + kind });
+      } catch (_) {}
+    }
+  }
+
+  function updateTabTitle() {
+    if (!state.alertsCfg.tabTitle) {
+      if (document.title !== ORIG_DOC_TITLE) document.title = ORIG_DOC_TITLE;
+      return;
+    }
+    const st = String(state.printState || '').toLowerCase();
+    if (st === 'printing') {
+      const pct = Math.max(0, Math.min(100, Math.round((Number(state.printProgress) || 0) * 100)));
+      let eta = '';
+      if (state.printProgress > 0.01 && state.printDuration > 10) {
+        const rem = (state.printDuration / state.printProgress) - state.printDuration;
+        if (rem > 0 && rem < 86400 * 7) eta = ' · ' + fmtDuration(rem);
+      }
+      document.title = pct + '%' + eta + ' • K2 Plus';
+    } else if (st === 'paused') {
+      document.title = '⚠ PAUSED • K2 Plus';
+    } else if (st === 'error') {
+      document.title = '✖ ERROR • K2 Plus';
+    } else if (st === 'complete') {
+      document.title = '✓ Done • K2 Plus';
+    } else {
+      document.title = ORIG_DOC_TITLE;
+    }
+  }
+
+  function checkHumidityAlerts() {
+    if (!state.alertsCfg.onHumidity) return;
+    const limit = Number(state.alertsCfg.humidityLimit) || 50;
+    const units = buildUnifiedUnits();
+    const now = Date.now();
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (!u.connected || u.humidity === null) continue;
+      const rh = Number(u.humidity);
+      if (Number.isFinite(rh) && rh >= limit) {
+        const lastAt = state.humidityAlertedAt[u.key] || 0;
+        if (now - lastAt > 30 * 60 * 1000) {
+          state.humidityAlertedAt[u.key] = now;
+          fireAlert('warn', 'K2 CFS High Humidity (' + u.key + ')', u.key + ' humidity reached ' + rh + '% RH (threshold ' + limit + '%). Consider recharging desiccant.');
+        }
+      }
+    }
+  }
+
+  function deductSpoolWeight(deltaMm) {
+    if (!(deltaMm > 0.5)) return;
+    const active = getActiveSlotObj();
+    if (!active || active.isRfid) return;
+    const rec = state.spoolWeights[active.id];
+    if (!rec || !Number.isFinite(Number(rec.remainG))) return;
+    const usedG = mmToGrams(deltaMm, active.type);
+    rec.remainG = Math.max(0, Math.round((Number(rec.remainG) - usedG) * 10) / 10);
+    state.spoolWeights[active.id] = rec;
+    writePref('spool_weights', state.spoolWeights);
+    saveDbItem('spool_weights', state.spoolWeights);
+  }
+
+  function tickSoakTimer() {
+    const s = state.soakTimer;
+    if (!s) return;
+    const now = Date.now();
+    if (!s.reachedAt) {
+      const cur = s.targetChamber > 0 ? state.chamberTemp : state.bedTemp;
+      const tgt = s.targetChamber > 0 ? s.targetChamber : s.targetBed;
+      if (cur != null && tgt > 0 && cur >= tgt - 2) {
+        s.reachedAt = now;
+        if (s.soakSec <= 0 && !s.notified) {
+          s.notified = true;
+          if (state.alertsCfg.onSoakDone) {
+            fireAlert('ok', 'K2 Preheat Ready', s.label + ' reached target temperature.');
+          }
+          showAiToast('success', s.label + ' reached target temperature!');
+        }
+        renderAiCard();
+      }
+    } else if (s.soakSec > 0) {
+      const elapsed = Math.floor((now - s.reachedAt) / 1000);
+      if (elapsed >= s.soakSec && !s.notified) {
+        s.notified = true;
+        if (state.alertsCfg.onSoakDone) {
+          fireAlert('ok', 'K2 Heat-Soak Complete', s.label + ' soak timer finished — ready to print!');
+        }
+        showAiToast('success', s.label + ' heat-soak complete — ready to print!');
+      }
+      if (state.aiTab === 'tools') renderAiCard();
+    }
+  }
+
+  // =========================================================================
+  // Moonraker Database & Extras API (Custom Presets, Weights, Disk, Timelapses)
+  // =========================================================================
+  async function loadDbState() {
+    const mock = getMockBridge();
+    if (mock && typeof mock.getDb === 'function') {
+      const db = await mock.getDb();
+      if (db) {
+        if (Array.isArray(db.custom_presets)) state.customPresets = db.custom_presets;
+        if (db.spool_weights) state.spoolWeights = db.spool_weights;
+        if (db.maint_done) state.maintDone = db.maint_done;
+      }
+      return;
+    }
+    try {
+      const base = state.apiBase != null ? state.apiBase : '';
+      const res = await fetch(base + '/server/database/item?namespace=k2_fluidd_cfs', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const val = data && data.result && data.result.value;
+      if (val && typeof val === 'object') {
+        if (Array.isArray(val.custom_presets)) {
+          state.customPresets = val.custom_presets;
+          writePref('custom_presets', state.customPresets);
+        }
+        if (val.spool_weights && typeof val.spool_weights === 'object') {
+          state.spoolWeights = val.spool_weights;
+          writePref('spool_weights', state.spoolWeights);
+        }
+        if (val.maint_done && typeof val.maint_done === 'object') {
+          state.maintDone = val.maint_done;
+          writePref('maint_done', state.maintDone);
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function saveDbItem(key, value) {
+    const mock = getMockBridge();
+    if (mock && typeof mock.setDb === 'function') {
+      mock.setDb(key, value);
+      return;
+    }
+    try {
+      const base = state.apiBase != null ? state.apiBase : '';
+      await fetch(base + '/server/database/item', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ namespace: 'k2_fluidd_cfs', key: key, value: value }),
+      });
+    } catch (_) {}
+  }
+
+  async function fetchPrinterObjectsList() {
+    const mock = getMockBridge();
+    if (mock && typeof mock.getObjectsList === 'function') {
+      state.printerObjects = await mock.getObjectsList();
+    } else {
+      try {
+        const base = state.apiBase != null ? state.apiBase : '';
+        const res = await fetch(base + '/printer/objects/list', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.result && Array.isArray(data.result.objects)) {
+            state.printerObjects = data.result.objects;
+          }
+        }
+      } catch (_) {}
+    }
+    const prefs = ['heater_generic chamber_heater', 'heater_generic chamber', 'temperature_sensor chamber_temp', 'temperature_sensor chamber'];
+    for (let i = 0; i < prefs.length; i++) {
+      if (state.printerObjects.indexOf(prefs[i]) !== -1) {
+        state.chamberObj = prefs[i];
+        return;
+      }
+    }
+    for (let j = 0; j < state.printerObjects.length; j++) {
+      if (/chamber/i.test(state.printerObjects[j]) && /^(heater_generic|temperature_sensor|temperature_fan)\s/.test(state.printerObjects[j])) {
+        state.chamberObj = state.printerObjects[j];
+        return;
+      }
+    }
+  }
+
+  async function fetchDiskUsage() {
+    const mock = getMockBridge();
+    if (mock && typeof mock.getDisk === 'function') {
+      state.diskInfo = await mock.getDisk();
+      renderAll();
+      return;
+    }
+    const base = state.apiBase != null ? state.apiBase : '';
+    try {
+      const res = await fetch(base + '/server/k2/disk', { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && d.result && d.result.disk) {
+          state.diskInfo = Object.assign({ source: 'k2_extras' }, d.result.disk);
+          renderAll();
+          return;
+        }
+      }
+    } catch (_) {}
+    try {
+      const res = await fetch(base + '/server/files/directory?path=gcodes', { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        const du = d && d.result && d.result.disk_usage;
+        if (du && du.total > 0) {
+          state.diskInfo = {
+            path: 'gcodes',
+            total: du.total,
+            used: du.used,
+            free: du.free,
+            percent: Math.round((du.used / du.total) * 1000) / 10,
+            source: 'moonraker',
+          };
+          renderAll();
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function fetchHistoryTotals() {
+    const mock = getMockBridge();
+    if (mock && typeof mock.getHistoryTotals === 'function') {
+      state.historyTotals = await mock.getHistoryTotals();
+      renderAiCard();
+      return;
+    }
+    try {
+      const base = state.apiBase != null ? state.apiBase : '';
+      const res = await fetch(base + '/server/history/totals', { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && d.result && d.result.job_totals) {
+          state.historyTotals = d.result.job_totals;
+          renderAiCard();
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function fetchTimelapses() {
+    state.timelapseLoading = true;
+    state.timelapseError = null;
+    renderAiCard();
+    const mock = getMockBridge();
+    if (mock && typeof mock.getTimelapses === 'function') {
+      state.timelapses = await mock.getTimelapses();
+      state.timelapseLoading = false;
+      renderAiCard();
+      return;
+    }
+    const base = state.apiBase != null ? state.apiBase : '';
+    try {
+      const res = await fetch(base + '/server/k2/timelapses', { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && d.result && Array.isArray(d.result.timelapses)) {
+          state.timelapses = d.result.timelapses;
+          state.timelapseLoading = false;
+          renderAiCard();
+          return;
+        }
+      }
+    } catch (_) {}
+    try {
+      const res = await fetch(base + '/server/files/list?root=timelapse', { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && Array.isArray(d.result)) {
+          state.timelapses = d.result
+            .filter(function (f) { return /\.(mp4|mkv|webm)$/i.test(f.path || ''); })
+            .map(function (f) {
+              return {
+                filename: f.path,
+                size: f.size || 0,
+                modified: f.modified || 0,
+                url: base + '/server/files/timelapse/' + encodeURIComponent(f.path),
+                source: 'moonraker',
+              };
+            })
+            .sort(function (a, b) { return b.modified - a.modified; });
+          state.timelapseLoading = false;
+          renderAiCard();
+          return;
+        }
+      }
+    } catch (_) {}
+    state.timelapseLoading = false;
+    state.timelapseError = 'No timelapse endpoint available. Re-run install.sh to enable k2_extras timelapse listing.';
+    renderAiCard();
+  }
+
+  async function deleteTimelapse(filename, source) {
+    const mock = getMockBridge();
+    if (mock && typeof mock.deleteTimelapse === 'function') {
+      await mock.deleteTimelapse(filename);
+      showAiToast('success', 'Deleted ' + filename);
+      fetchTimelapses();
+      fetchDiskUsage();
+      return;
+    }
+    const base = state.apiBase != null ? state.apiBase : '';
+    try {
+      const url = source === 'moonraker'
+        ? base + '/server/files/timelapse/' + encodeURIComponent(filename)
+        : base + '/server/k2/timelapses?filename=' + encodeURIComponent(filename);
+      const res = await fetch(url, { method: 'DELETE' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      showAiToast('success', 'Deleted ' + filename);
+      fetchTimelapses();
+      fetchDiskUsage();
+    } catch (err) {
+      showAiToast('error', 'Failed to delete timelapse: ' + (err && err.message ? err.message : String(err)));
+    }
   }
 
   function rebuildCatalog() {
@@ -668,10 +1204,22 @@
     if (msg.system && typeof msg.system === 'object') ingestAiFields(msg.system);
     if (msg.user_info && typeof msg.user_info === 'object') ingestAiFields(msg.user_info);
 
-    if (msg.err && Number(msg.err.errcode) > 0 && msg.err.value) {
-      showCfsToast('error', 'K2 Error ' + msg.err.key + ': ' + msg.err.value);
+    if (msg.err && Number(msg.err.errcode) > 0 && (msg.err.value || msg.err.key)) {
+      const decoded = decodeK2Error(msg.err.key, msg.err.value);
+      state.lastK2Error = {
+        code: decoded.code,
+        raw: String(msg.err.value || msg.err.key || ''),
+        title: decoded.title,
+        fix: decoded.fix,
+        ts: Date.now(),
+      };
+      showCfsToast('error', 'K2 Error ' + decoded.code + ': ' + decoded.title);
+      if (state.alertsCfg.onError) {
+        fireAlert('error', 'K2 Error ' + decoded.code, decoded.title + ' — ' + decoded.fix);
+      }
     }
 
+    checkHumidityAlerts();
     renderAll();
   }
 
@@ -820,13 +1368,76 @@
       state.loading = false;
       changed = true;
     }
-    if (status.print_stats && typeof status.print_stats.state === 'string') {
-      if (state.printState !== status.print_stats.state) {
-        state.printState = status.print_stats.state;
+    if (status.print_stats && typeof status.print_stats === 'object') {
+      const ps = status.print_stats;
+      if (typeof ps.state === 'string' && state.printState !== ps.state) {
+        const prev = state.printState;
+        state.prevPrintState = prev;
+        state.printState = ps.state;
+        changed = true;
+        if (prev && prev !== 'standby') {
+          if (ps.state === 'complete' && state.alertsCfg.onComplete) {
+            fireAlert('ok', 'K2 Print Complete', (ps.filename || state.printFilename || 'Print job') + ' finished.');
+            fetchHistoryTotals();
+            fetchDiskUsage();
+          } else if (ps.state === 'paused' && state.alertsCfg.onPause) {
+            fireAlert('warn', 'K2 Print Paused', (ps.filename || state.printFilename || 'Print job') + ' paused — check printer.');
+          } else if (ps.state === 'error' && state.alertsCfg.onError) {
+            fireAlert('error', 'K2 Print Error', ps.message || 'Print halted with an error.');
+          }
+        }
+      }
+      if (typeof ps.filename === 'string') state.printFilename = ps.filename;
+      if (typeof ps.print_duration === 'number') state.printDuration = ps.print_duration;
+      if (typeof ps.filament_used === 'number') {
+        const delta = ps.filament_used - state.lastFilamentUsedMm;
+        if (state.lastFilamentUsedMm > 0 && delta > 5 && delta < 50000) {
+          deductSpoolWeight(delta);
+        }
+        state.lastFilamentUsedMm = ps.filament_used;
+        state.filamentUsedMm = ps.filament_used;
+      }
+      if (ps.info && typeof ps.info === 'object') {
+        if (ps.info.current_layer != null) state.currentLayer = ps.info.current_layer;
+        if (ps.info.total_layer != null) state.totalLayers = ps.info.total_layer;
+      }
+    }
+    if (status.display_status && typeof status.display_status.progress === 'number') {
+      state.printProgress = status.display_status.progress;
+    } else if (status.virtual_sdcard && typeof status.virtual_sdcard.progress === 'number') {
+      state.printProgress = status.virtual_sdcard.progress;
+    }
+    if (status.extruder && typeof status.extruder === 'object') {
+      if (typeof status.extruder.temperature === 'number') state.extruderTemp = status.extruder.temperature;
+      if (typeof status.extruder.target === 'number') state.extruderTarget = status.extruder.target;
+      if (state.aiTab === 'tools') changed = true;
+    }
+    if (status.heater_bed && typeof status.heater_bed === 'object') {
+      if (typeof status.heater_bed.temperature === 'number') state.bedTemp = status.heater_bed.temperature;
+      if (typeof status.heater_bed.target === 'number') state.bedTarget = status.heater_bed.target;
+      if (state.aiTab === 'tools') changed = true;
+    }
+    if (state.chamberObj && status[state.chamberObj] && typeof status[state.chamberObj] === 'object') {
+      const ch = status[state.chamberObj];
+      if (typeof ch.temperature === 'number') state.chamberTemp = ch.temperature;
+      if (typeof ch.target === 'number') state.chamberTarget = ch.target;
+      if (state.aiTab === 'tools') changed = true;
+    }
+    if (status.gcode_move && typeof status.gcode_move.speed_factor === 'number') {
+      if (Math.abs(state.speedFactor - status.gcode_move.speed_factor) > 0.01) {
+        state.speedFactor = status.gcode_move.speed_factor;
         changed = true;
       }
     }
+    updateTabTitle();
+    checkHumidityAlerts();
     if (changed) renderAll();
+  }
+
+  function buildMoonrakerQueryString() {
+    let q = 'box&print_stats&display_status&virtual_sdcard&extruder&heater_bed&gcode_move';
+    if (state.chamberObj) q += '&' + encodeURIComponent(state.chamberObj);
+    return q;
   }
 
   async function pollMoonrakerOnce() {
@@ -844,7 +1455,7 @@
     }
     try {
       const base = state.apiBase != null ? state.apiBase : '';
-      const res = await fetch(base + '/printer/objects/query?box&print_stats', { cache: 'no-store' });
+      const res = await fetch(base + '/printer/objects/query?' + buildMoonrakerQueryString(), { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       if (data && data.result) applyMoonrakerStatus(data.result);
@@ -855,24 +1466,28 @@
     }
   }
 
-  async function sendGcode(script, label) {
+  async function sendGcode(script, label, opts) {
+    const allowWhilePrinting = !!(opts && opts.allowWhilePrinting);
+    const toastTarget = (opts && opts.target) || 'cfs';
+    const notify = toastTarget === 'ai' ? showAiToast : showCfsToast;
     if (state.busyAction) return;
-    if (isPrintingOrPaused()) {
-      showCfsToast('warn', 'CFS motion controls are locked while printing or paused.');
+    if (!allowWhilePrinting && isPrintingOrPaused()) {
+      notify('warn', 'Motion controls are locked while printing or paused.');
       return;
     }
     state.busyAction = label || 'Running command...';
     clearPendingConfirm();
+    clearAiPendingConfirm();
     renderAll();
 
     const mock = getMockBridge();
     if (mock && typeof mock.runGcode === 'function') {
       try {
         await mock.runGcode(script, label);
-        showCfsToast('success', label + ' sent');
+        notify('success', label + ' sent');
         await pollMoonrakerOnce();
       } catch (e) {
-        showCfsToast('error', (e && e.message) || 'Command failed');
+        notify('error', (e && e.message) || 'Command failed');
       } finally {
         state.busyAction = null;
         renderAll();
@@ -891,13 +1506,13 @@
       if (!res.ok || data.error) {
         throw new Error((data && data.error && data.error.message) || 'HTTP ' + res.status);
       }
-      showCfsToast('success', label + ' completed');
+      notify('success', label + ' completed');
       setTimeout(function () {
         pollMoonrakerOnce();
         if (state.c9999Connected) c9999Send({ method: 'get', params: { boxsInfo: 1 } });
       }, 600);
     } catch (err) {
-      showCfsToast('error', label + ' failed: ' + (err && err.message ? err.message : String(err)));
+      notify('error', label + ' failed: ' + (err && err.message ? err.message : String(err)));
     } finally {
       state.busyAction = null;
       renderAll();
@@ -921,11 +1536,21 @@
     mrWs.onopen = function () {
       state.mrWsConnected = true;
       mrWsRetryMs = CONFIG.wsReconnectBaseMs;
+      const subObjs = {
+        box: null,
+        print_stats: ['state', 'filename', 'print_duration', 'filament_used', 'info', 'message'],
+        display_status: ['progress'],
+        virtual_sdcard: ['progress'],
+        extruder: ['temperature', 'target'],
+        heater_bed: ['temperature', 'target'],
+        gcode_move: ['speed_factor'],
+      };
+      if (state.chamberObj) subObjs[state.chamberObj] = ['temperature', 'target'];
       mrWs.send(
         JSON.stringify({
           jsonrpc: '2.0',
           method: 'printer.objects.subscribe',
-          params: { objects: { box: null, print_stats: ['state'] } },
+          params: { objects: subObjs },
           id: ++mrRpcId,
         })
       );
@@ -1004,6 +1629,21 @@
     state.pendingConfirm = null;
   }
 
+  function requestAiConfirm(opts) {
+    clearAiPendingConfirm();
+    const timer = setTimeout(function () {
+      state.aiPendingConfirm = null;
+      renderAiCard();
+    }, CONFIG.confirmTimeoutMs);
+    state.aiPendingConfirm = Object.assign({ timer: timer }, opts);
+    renderAiCard();
+  }
+
+  function clearAiPendingConfirm() {
+    if (state.aiPendingConfirm && state.aiPendingConfirm.timer) clearTimeout(state.aiPendingConfirm.timer);
+    state.aiPendingConfirm = null;
+  }
+
   // =========================================================================
   // Write Actions (Port 9999 & Moonraker)
   // =========================================================================
@@ -1074,6 +1714,23 @@
     };
 
     c9999Send({ method: 'set', params: { modifyMaterial: payload } });
+
+    // Optional manual spool weight tracking
+    const remG = form.remainG !== '' && form.remainG != null ? Number(form.remainG) : NaN;
+    const capG = form.capacityG !== '' && form.capacityG != null ? Number(form.capacityG) : 1000;
+    if (Number.isFinite(remG) && remG >= 0) {
+      state.spoolWeights[form.slotId] = {
+        remainG: Math.round(remG),
+        capacityG: Number.isFinite(capG) && capG > 0 ? Math.round(capG) : 1000,
+      };
+      writePref('spool_weights', state.spoolWeights);
+      saveDbItem('spool_weights', state.spoolWeights);
+    } else if (state.spoolWeights[form.slotId]) {
+      delete state.spoolWeights[form.slotId];
+      writePref('spool_weights', state.spoolWeights);
+      saveDbItem('spool_weights', state.spoolWeights);
+    }
+
     state.editModal = null;
     renderModal();
     showCfsToast('success', 'Saved filament settings for ' + form.slotId + '.');
@@ -1081,6 +1738,274 @@
       c9999Send({ method: 'get', params: { boxsInfo: 1 } });
       pollMoonrakerOnce();
     }, 500);
+  }
+
+  function clearSlotEdit(form) {
+    if (!state.c9999Connected) {
+      showCfsToast('error', 'Port 9999 WebSocket is offline — cannot clear slot.');
+      return;
+    }
+    const payload = {
+      boxId: Number(form.boxId),
+      id: Number(form.slotIdx),
+      rfid: '',
+      type: '',
+      vendor: '',
+      name: '',
+      color: '',
+      minTemp: 0,
+      maxTemp: 0,
+      pressure: '0',
+      state: 0,
+    };
+    c9999Send({ method: 'set', params: { modifyMaterial: payload } });
+    if (state.spoolWeights[form.slotId]) {
+      delete state.spoolWeights[form.slotId];
+      writePref('spool_weights', state.spoolWeights);
+      saveDbItem('spool_weights', state.spoolWeights);
+    }
+    state.editModal = null;
+    renderModal();
+    showCfsToast('info', 'Cleared slot metadata for ' + form.slotId + '.');
+    setTimeout(function () {
+      c9999Send({ method: 'get', params: { boxsInfo: 1 } });
+      pollMoonrakerOnce();
+    }, 500);
+  }
+
+  function saveCustomPresetFromModal(form) {
+    const preset = {
+      id: String(form.rfid || '00001').trim(),
+      brand: String(form.vendor || 'Generic').trim(),
+      type: String(form.type || 'PLA').trim(),
+      name: String(form.name || (form.vendor + ' ' + form.type)).trim(),
+      colorHex: parseColorHex(form.colorHex) || '#ffffff',
+      minTemp: Math.max(0, Math.min(350, Math.round(Number(form.minTemp) || 190))),
+      maxTemp: Math.max(0, Math.min(350, Math.round(Number(form.maxTemp) || 240))),
+      pressure: Number(form.pressure) > 0 ? Number(Number(form.pressure).toFixed(4)) : 0.04,
+    };
+    const existingIdx = state.customPresets.findIndex(function (p) {
+      return p.name.toLowerCase() === preset.name.toLowerCase() && p.brand.toLowerCase() === preset.brand.toLowerCase();
+    });
+    if (existingIdx >= 0) state.customPresets[existingIdx] = preset;
+    else state.customPresets.unshift(preset);
+    writePref('custom_presets', state.customPresets);
+    saveDbItem('custom_presets', state.customPresets);
+    showCfsToast('success', 'Saved custom preset "' + preset.brand + ' — ' + preset.name + '".');
+    renderModal();
+  }
+
+  function deleteCustomPreset(idx) {
+    if (idx < 0 || idx >= state.customPresets.length) return;
+    const removed = state.customPresets.splice(idx, 1)[0];
+    writePref('custom_presets', state.customPresets);
+    saveDbItem('custom_presets', state.customPresets);
+    showCfsToast('info', 'Removed custom preset "' + removed.name + '".');
+    renderModal();
+  }
+
+  // =========================================================================
+  // CFS Print Launcher (G-code File Picker + Tool-to-Slot Mapping)
+  // =========================================================================
+  async function openPrintLauncher() {
+    state.editModal = null;
+    state.timelapsePreview = null;
+    state.printModal = {
+      loading: true,
+      files: [],
+      search: '',
+      selectedFile: '',
+      fileTools: [],
+      mappings: {},
+      autoLevel: true,
+      useCfs: true,
+      starting: false,
+      metaError: null,
+    };
+    renderModal();
+
+    const mock = getMockBridge();
+    try {
+      let list = [];
+      if (mock && typeof mock.listGcodes === 'function') {
+        list = await mock.listGcodes();
+      } else {
+        const base = state.apiBase != null ? state.apiBase : '';
+        const res = await fetch(base + '/server/files/list?root=gcodes', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        list = Array.isArray(data.result) ? data.result : [];
+      }
+      list = list
+        .filter(function (f) { return /\.(gcode|gco|g)$/i.test(f.path || ''); })
+        .sort(function (a, b) { return (b.modified || 0) - (a.modified || 0); });
+      if (!state.printModal) return;
+      state.printModal.files = list;
+      state.printModal.loading = false;
+      if (list.length > 0) {
+        await selectPrintFile(list[0].path);
+      } else {
+        renderModal();
+      }
+    } catch (err) {
+      if (!state.printModal) return;
+      state.printModal.loading = false;
+      state.printModal.metaError = 'Could not list G-code files: ' + (err && err.message ? err.message : String(err));
+      renderModal();
+    }
+  }
+
+  async function selectPrintFile(filename) {
+    if (!state.printModal) return;
+    state.printModal.selectedFile = filename;
+    state.printModal.metaError = null;
+    state.printModal.fileTools = [];
+    renderModal();
+
+    const units = buildUnifiedUnits().filter(function (u) { return u.connected; });
+    const occupiedSlots = [];
+    units.forEach(function (u) {
+      u.slots.forEach(function (s) { if (s.occupied) occupiedSlots.push(s); });
+    });
+
+    let tools = [];
+    const mock = getMockBridge();
+    try {
+      let meta = null;
+      if (mock && typeof mock.getGcodeMeta === 'function') {
+        meta = await mock.getGcodeMeta(filename);
+      } else {
+        const base = state.apiBase != null ? state.apiBase : '';
+        const res = await fetch(base + '/server/files/metadata?filename=' + encodeURIComponent(filename), { cache: 'no-store' });
+        if (res.ok) {
+          const d = await res.json();
+          meta = d && d.result ? d.result : null;
+        }
+      }
+      if (meta) {
+        const rawTypes = Array.isArray(meta.filament_type)
+          ? meta.filament_type
+          : typeof meta.filament_type === 'string'
+          ? meta.filament_type.split(/[;,]/).map(function (s) { return s.trim(); }).filter(Boolean)
+          : [];
+        const rawColors = Array.isArray(meta.filament_colors)
+          ? meta.filament_colors
+          : typeof meta.filament_colour === 'string'
+          ? meta.filament_colour.split(/[;,]/).map(function (s) { return s.trim(); }).filter(Boolean)
+          : [];
+        const count = Math.max(1, rawTypes.length, rawColors.length);
+        for (let i = 0; i < count; i++) {
+          tools.push({
+            idx: i,
+            tool: 'T' + i,
+            type: rawTypes[i] || 'PLA',
+            colorHex: parseColorHex(rawColors[i]) || null,
+          });
+        }
+      }
+    } catch (_) {}
+
+    if (tools.length === 0) {
+      tools = [{ idx: 0, tool: 'T0', type: 'Any', colorHex: null }];
+    }
+
+    if (!state.printModal || state.printModal.selectedFile !== filename) return;
+    state.printModal.fileTools = tools;
+
+    // Auto-match slicer tools to physical CFS slots by material type & color
+    const mappings = {};
+    const used = {};
+    tools.forEach(function (t) {
+      let pick = null;
+      if (t.colorHex) {
+        pick = occupiedSlots.find(function (s) {
+          return !used[s.id] && s.colorHex === t.colorHex && (!t.type || t.type === 'Any' || (s.type || '').toUpperCase() === t.type.toUpperCase());
+        });
+      }
+      if (!pick && t.type && t.type !== 'Any') {
+        pick = occupiedSlots.find(function (s) {
+          return !used[s.id] && (s.type || '').toUpperCase() === t.type.toUpperCase();
+        });
+      }
+      if (!pick) {
+        pick = occupiedSlots.find(function (s) { return !used[s.id]; }) || occupiedSlots[0] || null;
+      }
+      mappings[t.tool] = pick ? pick.id : 'EXT';
+      if (pick) used[pick.id] = true;
+    });
+    state.printModal.mappings = mappings;
+    renderModal();
+  }
+
+  async function startMappedPrint() {
+    const pm = state.printModal;
+    if (!pm || !pm.selectedFile || pm.starting) return;
+    if (isPrintingOrPaused()) {
+      showCfsToast('warn', 'Printer is busy — cannot start a new print.');
+      return;
+    }
+    pm.starting = true;
+    renderModal();
+
+    const gcodeLines = [];
+    // Apply slot map if CFS is enabled and commands are available
+    if (pm.useCfs) {
+      const toolKeys = Object.keys(pm.mappings || {});
+      if (hasCommand('BOX_SET_BOX_MODE')) {
+        gcodeLines.push('BOX_SET_BOX_MODE MODE=1');
+      }
+      const mapParts = [];
+      toolKeys.forEach(function (tk, i) {
+        const slot = pm.mappings[tk];
+        if (slot && slot !== 'EXT') {
+          mapParts.push('T' + i + '=' + slot);
+        }
+      });
+      if (mapParts.length > 0 && hasCommand('SET_BOX_MAP')) {
+        gcodeLines.push('SET_BOX_MAP ' + mapParts.join(' '));
+      } else if (toolKeys.length === 1 && pm.mappings.T0 && pm.mappings.T0 !== 'EXT') {
+        const active = getActiveSlotObj();
+        if (!active || active.id !== pm.mappings.T0) {
+          gcodeLines.push(buildLoadGcode(pm.mappings.T0, active ? active.id : null));
+        }
+      }
+    }
+
+    if (pm.autoLevel && hasCommand('BED_MESH_CALIBRATE')) {
+      gcodeLines.push('BED_MESH_CALIBRATE');
+    }
+
+    const mock = getMockBridge();
+    try {
+      if (mock && typeof mock.startPrint === 'function') {
+        await mock.startPrint(pm.selectedFile, pm.mappings, gcodeLines);
+      } else {
+        const base = state.apiBase != null ? state.apiBase : '';
+        if (gcodeLines.length > 0) {
+          const gRes = await fetch(base + '/printer/gcode/script', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ script: gcodeLines.join('\n') }),
+          });
+          if (!gRes.ok) throw new Error('Pre-print setup failed (HTTP ' + gRes.status + ')');
+        }
+        const pRes = await fetch(base + '/printer/print/start?filename=' + encodeURIComponent(pm.selectedFile), {
+          method: 'POST',
+        });
+        if (!pRes.ok) throw new Error('Start print failed (HTTP ' + pRes.status + ')');
+      }
+      const fname = pm.selectedFile;
+      state.printModal = null;
+      renderModal();
+      showCfsToast('success', 'Started print: ' + fname);
+      setTimeout(pollMoonrakerOnce, 800);
+    } catch (err) {
+      if (state.printModal) {
+        state.printModal.starting = false;
+        state.printModal.metaError = err && err.message ? err.message : String(err);
+        renderModal();
+      }
+    }
   }
 
   // =========================================================================
@@ -1472,6 +2397,87 @@
         cursor: pointer; padding: 0;
       }
       .cfs-swatch-btn.is-picked { border-color: var(--cfs-accent); transform: scale(1.12); }
+
+      /* v3.0 Additions: Tabs, Refill Badge, Weight Bar, Tools, Timelapses, Health */
+      .cfs-badge-refill {
+        display: inline-flex; align-items: center; gap: 2px;
+        margin-top: 3px; padding: 1px 5px; border-radius: 3px;
+        font-size: 9.5px; font-weight: 600;
+        background: rgba(33,150,243,0.16); color: var(--cfs-accent);
+        border: 1px solid rgba(33,150,243,0.32);
+        max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .cfs-remain-fill-manual { background: linear-gradient(90deg, #26a69a, #66bb6a); }
+      .cfs-weight-lbl { font-size: 9.5px; color: var(--cfs-text-muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .cfs-tabs {
+        display: flex; gap: 4px; border-bottom: 1px solid var(--cfs-border);
+        margin: -4px -14px 12px; padding: 0 12px; overflow-x: auto;
+      }
+      .cfs-tab-btn {
+        position: relative; border: none; background: transparent; color: var(--cfs-text-muted);
+        padding: 8px 10px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+        border-bottom: 2px solid transparent; transition: color 0.15s, border-color 0.15s;
+      }
+      .cfs-tab-btn:hover { color: var(--cfs-text); }
+      .cfs-tab-btn.is-active { color: var(--cfs-accent); border-bottom-color: var(--cfs-accent); }
+      .cfs-tab-badge {
+        display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 8px;
+        font-size: 10px; font-weight: 700; background: var(--cfs-warn); color: #111;
+      }
+      .cfs-temp-strip {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px;
+      }
+      .cfs-temp-box {
+        padding: 7px 9px; border-radius: 5px; border: 1px solid var(--cfs-border);
+        background: var(--cfs-bg-slot); font-variant-numeric: tabular-nums;
+      }
+      .cfs-temp-lbl { font-size: 10px; text-transform: uppercase; color: var(--cfs-text-muted); letter-spacing: 0.04em; }
+      .cfs-temp-val { font-size: 14px; font-weight: 600; margin-top: 2px; }
+      .cfs-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }
+      .cfs-preset-btn {
+        text-align: left; padding: 8px 10px; border-radius: 5px;
+        border: 1px solid var(--cfs-border-strong); background: var(--cfs-bg-slot);
+        color: var(--cfs-text); cursor: pointer; transition: border-color 0.15s, background 0.15s;
+      }
+      .cfs-preset-btn:hover:not(:disabled) { border-color: var(--cfs-accent); background: rgba(33,150,243,0.10); }
+      .cfs-preset-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .cfs-preset-title { font-size: 12px; font-weight: 600; }
+      .cfs-preset-desc { font-size: 10.5px; color: var(--cfs-text-muted); margin-top: 2px; }
+      .cfs-tool-row {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px;
+        padding: 8px 10px; border-radius: 5px; border: 1px solid var(--cfs-border); background: var(--cfs-bg-slot);
+      }
+      .cfs-inline-input {
+        width: 68px; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--cfs-border-strong);
+        background: var(--cfs-bg); color: var(--cfs-text); font-size: 12px;
+      }
+      .cfs-bar-track {
+        width: 100%; height: 7px; border-radius: 4px; background: var(--cfs-border); overflow: hidden; margin: 5px 0;
+      }
+      .cfs-bar-fill { height: 100%; border-radius: 4px; background: var(--cfs-accent); transition: width 0.3s; }
+      .cfs-bar-fill.warn { background: var(--cfs-warn); }
+      .cfs-bar-fill.err { background: var(--cfs-err); }
+      .cfs-bar-fill.ok { background: var(--cfs-ok); }
+      .cfs-list-item {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 8px 10px; border-radius: 5px; border: 1px solid var(--cfs-border);
+        background: var(--cfs-bg-slot); margin-bottom: 6px;
+      }
+      .cfs-list-meta { min-width: 0; flex: 1; }
+      .cfs-list-title { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cfs-list-sub { font-size: 10.5px; color: var(--cfs-text-muted); margin-top: 2px; }
+      .cfs-err-card {
+        padding: 9px 11px; border-radius: 5px; border: 1px solid rgba(255,82,82,0.45);
+        background: rgba(255,82,82,0.09); margin-bottom: 10px;
+      }
+      .cfs-err-code { font-weight: 700; color: var(--cfs-err); font-size: 12.5px; }
+      .cfs-err-fix { font-size: 11.5px; color: var(--cfs-text); margin-top: 4px; }
+      .cfs-map-row {
+        display: grid; grid-template-columns: 1fr auto 1.3fr; align-items: center; gap: 8px;
+        padding: 7px 9px; border-radius: 5px; border: 1px solid var(--cfs-border); background: var(--cfs-bg-slot);
+      }
+      .cfs-modal-lg { max-width: 560px; }
+      .cfs-video-player { width: 100%; max-height: 62vh; background: #000; border-radius: 4px; display: block; }
     `;
     document.head.appendChild(style);
   }
@@ -1548,6 +2554,7 @@
     const box = state.box;
     const units = buildUnifiedUnits();
     const connectedUnits = units.filter(function (u) { return u.connected; });
+    const refillPairs = buildRefillPairs(connectedUnits);
     const activeUnit = connectedUnits.find(function (u) { return !!u.activeSlotId; });
     const activeSlotId = activeUnit ? activeUnit.activeSlotId : null;
     const extSpool = buildExternalSpool();
@@ -1584,6 +2591,18 @@
     if (filamentUseup) {
       html += '<div class="cfs-banner cfs-banner-error"><span><strong>Filament Runout Detected</strong> — Check active CFS spool.</span></div>';
     }
+    if (state.lastK2Error) {
+      html += '<div class="cfs-err-card">';
+      html += '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">';
+      html += '    <span class="cfs-err-code">&#9888; ' + esc(state.lastK2Error.code) + ' &mdash; ' + esc(state.lastK2Error.title) + '</span>';
+      html += '    <div style="display:flex;gap:4px;">';
+      html += '      <button class="cfs-btn cfs-btn-sm cfs-btn-danger" data-action="clear-error" ' + (locked ? 'disabled' : '') + '>Clear</button>';
+      html += '      <button class="cfs-btn cfs-btn-sm" data-action="dismiss-k2-err">&times;</button>';
+      html += '    </div>';
+      html += '  </div>';
+      html += '  <div class="cfs-err-fix"><strong>Suggested fix:</strong> ' + esc(state.lastK2Error.fix) + '</div>';
+      html += '</div>';
+    }
     if (state.busyAction) {
       html += '<div class="cfs-banner cfs-banner-info"><span>&#9881; ' + esc(state.busyAction) + ' — waiting for printer...</span></div>';
     }
@@ -1611,8 +2630,12 @@
       if (isPrintingOrPaused()) {
         html += '    <span class="cfs-chip cfs-chip-warn">Locked (' + esc(state.printState) + ')</span>';
       }
+      if (state.diskInfo && state.diskInfo.percent >= 80) {
+        html += '    <span class="cfs-chip ' + (state.diskInfo.percent >= 90 ? 'cfs-chip-err' : 'cfs-chip-warn') + '" title="UDISK free: ' + esc(fmtBytes(state.diskInfo.free)) + '">Disk ' + esc(state.diskInfo.percent) + '%</span>';
+      }
       html += '  </div>';
       html += '  <div class="cfs-chips">';
+      html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-primary" data-action="open-print-launcher" ' + (locked ? 'disabled' : '') + '>Print w/ CFS Map</button>';
       if (activeSlotId) {
         html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-danger" data-action="unload" ' + (locked ? 'disabled' : '') + '>Unload ' + esc(activeSlotId) + '</button>';
       }
@@ -1632,7 +2655,7 @@
         html += '<div class="cfs-empty-state">No connected CFS units (T1–T4) reported.</div>';
       } else {
         for (let u = 0; u < connectedUnits.length; u++) {
-          html += renderUnit(connectedUnits[u], locked);
+          html += renderUnit(connectedUnits[u], locked, refillPairs, Number(autoRefillVal) === 1);
         }
       }
 
@@ -1685,7 +2708,7 @@
     cfsCardEl.innerHTML = html;
   }
 
-  function renderUnit(unit, locked) {
+  function renderUnit(unit, locked, refillPairs, autoRefillOn) {
     const rhLevel = humidityLevel(unit.humidity);
     const rhClass = rhLevel === 'good' ? 'cfs-rh-good' : rhLevel === 'warn' ? 'cfs-rh-warn' : rhLevel === 'bad' ? 'cfs-rh-bad' : '';
 
@@ -1702,17 +2725,19 @@
     html += '  </div>';
     html += '  <div class="cfs-slots-grid">';
     for (let i = 0; i < unit.slots.length; i++) {
-      html += renderSlot(unit.slots[i], locked);
+      html += renderSlot(unit.slots[i], locked, refillPairs, autoRefillOn);
     }
     html += '  </div>';
     html += '</div>';
     return html;
   }
 
-  function renderSlot(slot, locked) {
+  function renderSlot(slot, locked, refillPairs, autoRefillOn) {
     const classes = ['cfs-slot'];
     if (!slot.occupied) classes.push('cfs-slot-empty');
     if (slot.active) classes.push('cfs-slot-active');
+    const peers = refillPairs && refillPairs[slot.id] ? refillPairs[slot.id] : null;
+    const manualWeight = !slot.isRfid && state.spoolWeights[slot.id] ? state.spoolWeights[slot.id] : null;
 
     const lum = slot.colorHex ? colorLuminance(slot.colorHex) : 0.5;
     const spoolBorder = slot.colorHex
@@ -1759,8 +2784,17 @@
       html += '  <div class="cfs-slot-sub" title="' + esc(subParts.join(' · ')) + '">' + esc(subParts.join(' · ') || 'Ready') + '</div>';
       html += '  <div class="cfs-slot-specs">' + esc(specParts.join(' · ') || '\u00a0') + '</div>';
 
+      if (peers && peers.length > 0) {
+        html += '  <div class="cfs-badge-refill" title="' + esc((autoRefillOn ? 'Auto-Refill active' : 'Matches for Auto-Refill (enable Auto-Refill above)') + ' with: ' + peers.join(', ')) + '">&#8644; ' + esc(peers.join(', ')) + '</div>';
+      }
+
       if (slot.remainPct !== null) {
-        html += '  <div class="cfs-remain-bar" title="Remaining: ' + esc(slot.remainPct) + '%"><div class="cfs-remain-fill" style="width:' + esc(slot.remainPct) + '%;"></div></div>';
+        html += '  <div class="cfs-remain-bar" title="RFID Remaining: ' + esc(slot.remainPct) + '%"><div class="cfs-remain-fill" style="width:' + esc(slot.remainPct) + '%;"></div></div>';
+      } else if (manualWeight && Number.isFinite(Number(manualWeight.remainG))) {
+        const cap = Number(manualWeight.capacityG) || 1000;
+        const pct = Math.max(0, Math.min(100, Math.round((Number(manualWeight.remainG) / cap) * 100)));
+        html += '  <div class="cfs-remain-bar" title="Estimated remaining: ' + esc(Math.round(manualWeight.remainG)) + 'g / ' + esc(cap) + 'g"><div class="cfs-remain-fill cfs-remain-fill-manual" style="width:' + esc(pct) + '%;"></div></div>';
+        html += '  <div class="cfs-weight-lbl">~' + esc(Math.round(manualWeight.remainG)) + 'g</div>';
       }
 
       html += '  <div class="cfs-slot-actions">';
@@ -1787,23 +2821,62 @@
   }
 
   // =========================================================================
-  // Render Card 2: Separate K2 AI & Print Controls Card
+  // Render Card 2: K2 Controls, Tools, Timelapses & Health Card
   // =========================================================================
+  function buildChamberHeaterGcode(temp) {
+    const t = Math.max(0, Math.min(65, Math.round(Number(temp) || 0)));
+    if (state.chamberObj && state.chamberObj.indexOf('heater_generic ') === 0) {
+      const hName = state.chamberObj.slice('heater_generic '.length);
+      return 'SET_HEATER_TEMPERATURE HEATER=' + hName + ' TARGET=' + t;
+    }
+    if (hasCommand('M141') !== false) return 'M141 S' + t;
+    return 'SET_HEATER_TEMPERATURE HEATER=chamber_heater TARGET=' + t;
+  }
+
+  function startPreheatPreset(presetId) {
+    const preset = PREHEAT_PRESETS.find(function (p) { return p.id === presetId; });
+    if (!preset) return;
+    const lines = ['M140 S' + preset.bed];
+    if (preset.nozzle > 0) lines.push('M104 S' + preset.nozzle);
+    lines.push(buildChamberHeaterGcode(preset.chamber));
+    if (preset.soakMin > 0 || preset.chamber > 0) {
+      state.soakTimer = {
+        label: preset.label,
+        targetBed: preset.bed,
+        targetChamber: preset.chamber,
+        soakSec: preset.soakMin * 60,
+        startedAt: Date.now(),
+        reachedAt: null,
+        notified: false,
+      };
+    } else {
+      state.soakTimer = null;
+    }
+    sendGcode(lines.join('\n'), preset.label, { target: 'ai' });
+  }
+
   function renderAiCard() {
     if (!aiCardEl) return;
     const ai = state.ai;
     const offline = !state.c9999Connected;
+    const locked = isPrintingOrPaused() || !!state.busyAction;
     const dotClass = state.c9999Connected ? 'cfs-dot-ok' : 'cfs-dot-warn';
+    const overdueCount = getOverdueMaintCount();
+    const diskWarn = state.diskInfo && state.diskInfo.percent >= 80;
+    const healthBadgeCount = overdueCount + (state.lastK2Error ? 1 : 0) + (diskWarn ? 1 : 0);
 
     let html = '';
     html += '<div class="cfs-header">';
     html += '  <div class="cfs-title-group" data-action="ai-collapse" title="Click to expand/collapse">';
     html += '    <span class="cfs-icon-btn" style="pointer-events:none;color:var(--cfs-text-muted)">' + ICONS.ai + '</span>';
-    html += '    <span class="cfs-title">K2 AI &amp; Print Controls</span>';
+    html += '    <span class="cfs-title">K2 Controls &amp; Tools</span>';
     html += '    <span class="cfs-status-dot ' + dotClass + '"></span>';
+    if (overdueCount > 0) {
+      html += '    <span class="cfs-chip cfs-chip-warn" style="padding:1px 6px;">' + overdueCount + ' Maint</span>';
+    }
     html += '  </div>';
     html += '  <div class="cfs-header-actions">';
-    html += '    <button class="cfs-icon-btn" data-action="ai-refresh" title="Refresh from Port 9999">' + ICONS.refresh + '</button>';
+    html += '    <button class="cfs-icon-btn" data-action="ai-refresh" title="Refresh controls, disk &amp; timelapses">' + ICONS.refresh + '</button>';
     html += '    <button class="cfs-icon-btn" data-action="ai-placement" title="Move card (Left / Right / Top)">' + ICONS.layout + '</button>';
     html += '    <button class="cfs-icon-btn" data-action="ai-debug" title="Toggle Port 9999 WebSocket debug log">' + ICONS.info + '</button>';
     html += '    <button class="cfs-icon-btn" data-action="ai-collapse" title="' + (state.aiCollapsed ? 'Expand' : 'Collapse') + '">' + (state.aiCollapsed ? ICONS.chevronDown : ICONS.chevronUp) + '</button>';
@@ -1812,30 +2885,44 @@
 
     html += '<div class="cfs-body">';
 
-    if (offline) {
-      html += '<div class="cfs-banner cfs-banner-warn"><span>Creality WebSocket (port 9999) is offline — reconnect to view/edit K2 AI &amp; print controls.</span></div>';
-    }
+    // Tab Navigation
+    const tabs = [
+      { id: 'controls', label: 'Controls' },
+      { id: 'tools', label: 'Preheat & Tools', badge: state.soakTimer ? 'Soak' : '' },
+      { id: 'timelapses', label: 'Timelapses', badge: state.timelapses.length ? String(state.timelapses.length) : '' },
+      { id: 'health', label: 'Health & Errors', badge: healthBadgeCount > 0 ? String(healthBadgeCount) : '' },
+    ];
+    html += '<div class="cfs-tabs">';
+    tabs.forEach(function (t) {
+      const act = state.aiTab === t.id ? ' is-active' : '';
+      html += '<button class="cfs-tab-btn' + act + '" data-action="ai-tab" data-tab="' + t.id + '">' + esc(t.label);
+      if (t.badge) html += '<span class="cfs-tab-badge">' + esc(t.badge) + '</span>';
+      html += '</button>';
+    });
+    html += '</div>';
+
     if (state.aiToast) {
       html += '<div class="cfs-banner cfs-banner-' + esc(state.aiToast.type) + '"><span>' + esc(state.aiToast.text) + '</span><button class="cfs-btn cfs-btn-sm" data-action="ai-dismiss-toast">Dismiss</button></div>';
     }
+    if (state.aiPendingConfirm) {
+      html += '<div class="cfs-banner cfs-banner-warn">';
+      html += '  <div style="min-width:0;flex:1;"><div><strong>' + esc(state.aiPendingConfirm.label) + '</strong></div>';
+      if (state.aiPendingConfirm.detail) html += '<div style="font-size:11px;opacity:0.9;margin-top:2px;">' + esc(state.aiPendingConfirm.detail) + '</div>';
+      html += '  </div><div class="cfs-banner-actions">';
+      html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-primary" data-action="ai-confirm-yes">Confirm</button>';
+      html += '    <button class="cfs-btn cfs-btn-sm" data-action="ai-confirm-no">Cancel</button>';
+      html += '  </div></div>';
+    }
 
-    // Section 1: AI Camera Detection
-    html += '<div class="cfs-sec-title">AI Camera Detection</div>';
-    html += '<div class="cfs-settings-grid">';
-    html += renderSwitchRow('AI Master Switch', 'aiSw', ai.aiSw, 'ai-toggle', 'aiSw', offline);
-    html += renderSwitchRow('Spaghetti / Failure', 'aiDetection', ai.aiDetection, 'ai-toggle', 'aiDetection', offline);
-    html += renderSwitchRow('Pause on Failure', 'aiPausePrint', ai.aiPausePrint, 'ai-toggle', 'aiPausePrint', offline);
-    html += renderSwitchRow('First-Layer Check', 'aiFirstFloor', ai.aiFirstFloor, 'ai-toggle', 'aiFirstFloor', offline);
-    html += '</div>';
-
-    // Section 2: Printer Controls
-    html += '<div class="cfs-sec-title">Printer Controls</div>';
-    html += '<div class="cfs-settings-grid">';
-    html += renderSwitchRow('Chamber Light', 'lightSw', ai.lightSw, 'ai-toggle', 'lightSw', offline);
-    html += renderSwitchRow('Power-Loss Recovery', 'powerLoss', ai.powerLoss, 'ai-toggle', 'powerLoss', offline);
-    html += renderSwitchRow('Filament Runout', 'materialDetect', ai.materialDetect, 'ai-toggle', 'materialDetect', offline);
-    html += renderSwitchRow('Time-Lapse Video', 'videoElapse', ai.videoElapse, 'ai-toggle', 'videoElapse', offline);
-    html += '</div>';
+    if (state.aiTab === 'controls') {
+      html += renderAiControlsTab(ai, offline);
+    } else if (state.aiTab === 'tools') {
+      html += renderAiToolsTab(locked);
+    } else if (state.aiTab === 'timelapses') {
+      html += renderAiTimelapsesTab();
+    } else {
+      html += renderAiHealthTab(locked);
+    }
 
     if (state.aiShowDebug) {
       html += '<div class="cfs-debug-log">' + esc(state.c9999Log.length ? state.c9999Log.join('\n') : 'No Port 9999 messages recorded yet.') + '</div>';
@@ -1851,11 +2938,266 @@
     aiCardEl.innerHTML = html;
   }
 
+  function renderAiControlsTab(ai, offline) {
+    let html = '';
+    if (offline) {
+      html += '<div class="cfs-banner cfs-banner-warn"><span>Creality WebSocket (port 9999) is offline — reconnect to toggle K2 AI &amp; hardware switches.</span></div>';
+    }
+
+    html += '<div class="cfs-sec-title">AI Camera Detection</div>';
+    html += '<div class="cfs-settings-grid">';
+    html += renderSwitchRow('AI Master Switch', 'aiSw', ai.aiSw, 'ai-toggle', 'aiSw', offline);
+    html += renderSwitchRow('Spaghetti / Failure', 'aiDetection', ai.aiDetection, 'ai-toggle', 'aiDetection', offline);
+    html += renderSwitchRow('Pause on Failure', 'aiPausePrint', ai.aiPausePrint, 'ai-toggle', 'aiPausePrint', offline);
+    html += renderSwitchRow('First-Layer Check', 'aiFirstFloor', ai.aiFirstFloor, 'ai-toggle', 'aiFirstFloor', offline);
+    html += '</div>';
+
+    html += '<div class="cfs-sec-title">Printer Controls</div>';
+    html += '<div class="cfs-settings-grid">';
+    html += renderSwitchRow('Chamber Light', 'lightSw', ai.lightSw, 'ai-toggle', 'lightSw', offline);
+    html += renderSwitchRow('Power-Loss Recovery', 'powerLoss', ai.powerLoss, 'ai-toggle', 'powerLoss', offline);
+    html += renderSwitchRow('Filament Runout', 'materialDetect', ai.materialDetect, 'ai-toggle', 'materialDetect', offline);
+    html += renderSwitchRow('Time-Lapse Video', 'videoElapse', ai.videoElapse, 'ai-toggle', 'videoElapse', offline);
+    html += '</div>';
+
+    // Print Speed Mode (M220)
+    const curPct = Math.round((Number(state.speedFactor) || 1) * 100);
+    const modes = [
+      { pct: 50, label: 'Silent 50%' },
+      { pct: 100, label: 'Std 100%' },
+      { pct: 125, label: 'Sport 125%' },
+      { pct: 150, label: 'Hyper 150%' },
+    ];
+    html += '<div class="cfs-sec-title">Print Speed Mode (Current: ' + esc(curPct) + '%)</div>';
+    html += '<div class="cfs-tool-row" style="justify-content:space-between;">';
+    html += '  <div class="cfs-seg">';
+    modes.forEach(function (m) {
+      const act = Math.abs(curPct - m.pct) <= 3 ? ' is-active' : '';
+      html += '<button class="cfs-seg-btn' + act + '" data-action="set-speed" data-pct="' + m.pct + '">' + esc(m.label) + '</button>';
+    });
+    html += '  </div>';
+    html += '</div>';
+
+    // Browser Notifications & Live Tab Title
+    const ac = state.alertsCfg;
+    const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+    html += '<div class="cfs-sec-title">Browser Alerts &amp; Live Tab Title</div>';
+    html += '<div class="cfs-tool-row" style="justify-content:space-between;">';
+    html += '  <span style="font-size:11.5px;color:var(--cfs-text-muted);">Desktop Permission: <strong>' + esc(perm) + '</strong></span>';
+    html += '  <div style="display:flex;gap:5px;">';
+    if (perm === 'default') {
+      html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-primary" data-action="req-notify-perm">Enable Desktop</button>';
+    }
+    html += '    <button class="cfs-btn cfs-btn-sm" data-action="test-alert">Test Chime</button>';
+    html += '  </div>';
+    html += '</div>';
+    html += '<div class="cfs-settings-grid">';
+    html += renderSwitchRow('Live Tab Title', 'Progress & ETA in tab', ac.tabTitle ? 1 : 0, 'alert-toggle', 'tabTitle', false);
+    html += renderSwitchRow('Sound Chimes', 'Web Audio alerts', ac.sound ? 1 : 0, 'alert-toggle', 'sound', false);
+    html += renderSwitchRow('Desktop Popups', perm === 'granted' ? 'Browser notifications' : 'Grant permission above', ac.desktop ? 1 : 0, 'alert-toggle', 'desktop', perm === 'denied' || perm === 'unsupported');
+    html += renderSwitchRow('Print Done / Pause', 'Finish, pause & errors', ac.onComplete ? 1 : 0, 'alert-toggle', 'onComplete', false);
+    html += renderSwitchRow('CFS Humidity Alert', 'Warn >= ' + esc(ac.humidityLimit) + '% RH', ac.onHumidity ? 1 : 0, 'alert-toggle', 'onHumidity', false);
+    html += renderSwitchRow('Heat-Soak Alert', 'Notify when ready', ac.onSoakDone ? 1 : 0, 'alert-toggle', 'onSoakDone', false);
+    html += '</div>';
+    return html;
+  }
+
+  function renderAiToolsTab(locked) {
+    let html = '';
+    const nTxt = state.extruderTemp != null ? Math.round(state.extruderTemp) + (state.extruderTarget > 0 ? ' / ' + Math.round(state.extruderTarget) : '') + '°C' : '—';
+    const bTxt = state.bedTemp != null ? Math.round(state.bedTemp) + (state.bedTarget > 0 ? ' / ' + Math.round(state.bedTarget) : '') + '°C' : '—';
+    const cTxt = state.chamberTemp != null ? Math.round(state.chamberTemp) + (state.chamberTarget > 0 ? ' / ' + Math.round(state.chamberTarget) : '') + '°C' : '—';
+
+    html += '<div class="cfs-temp-strip">';
+    html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Nozzle</div><div class="cfs-temp-val">' + esc(nTxt) + '</div></div>';
+    html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Bed</div><div class="cfs-temp-val">' + esc(bTxt) + '</div></div>';
+    html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Chamber</div><div class="cfs-temp-val">' + esc(cTxt) + '</div></div>';
+    html += '</div>';
+
+    // Active Heat-Soak Status Banner
+    if (state.soakTimer) {
+      const s = state.soakTimer;
+      let statusLine = '';
+      if (!s.reachedAt) {
+        const tgtStr = s.targetChamber > 0 ? 'Chamber ' + s.targetChamber + '°C' : 'Bed ' + s.targetBed + '°C';
+        statusLine = 'Heating toward ' + tgtStr + (s.soakSec > 0 ? ' (then ' + Math.round(s.soakSec / 60) + 'm soak)' : '') + '...';
+      } else if (s.soakSec > 0) {
+        const elapsed = Math.floor((Date.now() - s.reachedAt) / 1000);
+        const rem = Math.max(0, s.soakSec - elapsed);
+        statusLine = rem > 0 ? 'Soaking — ' + fmtDuration(rem) + ' remaining' : 'Heat-soak complete! Ready to print.';
+      } else {
+        statusLine = 'Target temperature reached!';
+      }
+      html += '<div class="cfs-banner ' + (s.notified ? 'cfs-banner-success' : 'cfs-banner-info') + '">';
+      html += '  <span><strong>' + esc(s.label) + ':</strong> ' + esc(statusLine) + '</span>';
+      html += '  <button class="cfs-btn cfs-btn-sm" data-action="cancel-soak">Dismiss</button>';
+      html += '</div>';
+    }
+
+    html += '<div class="cfs-sec-title">Material Preheat &amp; Chamber Heat-Soak</div>';
+    html += '<div class="cfs-preset-grid">';
+    PREHEAT_PRESETS.forEach(function (p) {
+      html += '<button class="cfs-preset-btn" data-action="preheat" data-preset="' + esc(p.id) + '" ' + (locked ? 'disabled' : '') + '>';
+      html += '  <div class="cfs-preset-title">' + esc(p.label) + '</div>';
+      html += '  <div class="cfs-preset-desc">' + esc(p.desc) + '</div>';
+      html += '</button>';
+    });
+    html += '</div>';
+    html += '<div style="margin-bottom:12px;display:flex;gap:6px;flex-wrap:wrap;">';
+    html += '  <button class="cfs-btn cfs-btn-sm cfs-btn-danger" data-action="cooldown" ' + (locked ? 'disabled' : '') + '>Cooldown All Heaters</button>';
+    html += '</div>';
+
+    // Purge / Flush Filament
+    html += '<div class="cfs-sec-title">Purge / Flush Filament (Waste Chute)</div>';
+    html += '<div class="cfs-tool-row">';
+    html += '  <label style="font-size:11px;color:var(--cfs-text-muted);">Temp °C</label>';
+    html += '  <input type="number" min="170" max="320" step="5" class="cfs-inline-input" data-ai-input="purgeTemp" value="' + esc(state.purgeTemp) + '" />';
+    html += '  <label style="font-size:11px;color:var(--cfs-text-muted);">Length mm</label>';
+    html += '  <input type="number" min="10" max="250" step="10" class="cfs-inline-input" data-ai-input="purgeLen" value="' + esc(state.purgeLen) + '" />';
+    html += '  <button class="cfs-btn cfs-btn-sm cfs-btn-primary" data-action="tool-purge" ' + (locked ? 'disabled' : '') + '>Purge</button>';
+    html += '</div>';
+
+    // K2 Quick Maintenance Macros
+    html += '<div class="cfs-sec-title">K2 Quick Maintenance &amp; Calibration</div>';
+    html += '<div class="cfs-chips">';
+    if (hasCommand('BOX_NOZZLE_CLEAN') || hasCommand('NOZZLE_CLEAR') || !state.gcodeHelp) {
+      html += '<button class="cfs-btn cfs-btn-sm" data-action="tool-macro" data-macro="wipe" ' + (locked ? 'disabled' : '') + '>Nozzle Wipe</button>';
+    }
+    if (hasCommand('BOX_CUT_MATERIAL') || hasCommand('CR_BOX_CUT') || !state.gcodeHelp) {
+      html += '<button class="cfs-btn cfs-btn-sm" data-action="tool-macro" data-macro="cut" ' + (locked ? 'disabled' : '') + '>Cut Filament</button>';
+    }
+    html += '<button class="cfs-btn cfs-btn-sm" data-action="tool-macro" data-macro="park" ' + (locked ? 'disabled' : '') + '>Maintenance Park</button>';
+    if (hasCommand('BED_MESH_CALIBRATE') !== false) {
+      html += '<button class="cfs-btn cfs-btn-sm" data-action="tool-macro" data-macro="mesh" ' + (locked ? 'disabled' : '') + '>Auto Bed Mesh</button>';
+    }
+    if (hasCommand('SHAPER_CALIBRATE')) {
+      html += '<button class="cfs-btn cfs-btn-sm" data-action="tool-macro" data-macro="shaper" ' + (locked ? 'disabled' : '') + '>Input Shaper</button>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderAiTimelapsesTab() {
+    let html = '';
+    html += '<div class="cfs-summary-bar">';
+    html += '  <span style="font-size:12px;color:var(--cfs-text-muted);">' + esc(state.timelapses.length) + ' recorded video' + (state.timelapses.length === 1 ? '' : 's') + '</span>';
+    html += '  <button class="cfs-btn cfs-btn-sm" data-action="refresh-timelapses">Refresh List</button>';
+    html += '</div>';
+
+    if (state.timelapseLoading) {
+      html += '<div class="cfs-empty-state">Loading timelapses...</div>';
+    } else if (state.timelapseError) {
+      html += '<div class="cfs-banner cfs-banner-warn"><span>' + esc(state.timelapseError) + '</span></div>';
+    } else if (state.timelapses.length === 0) {
+      html += '<div class="cfs-empty-state">No timelapse videos found yet. Enable <strong>Time-Lapse Video</strong> in the Controls tab before printing.</div>';
+    } else {
+      const shown = state.timelapses.slice(0, 25);
+      shown.forEach(function (v, idx) {
+        const dt = v.modified ? new Date(v.modified * 1000).toLocaleString() : '';
+        html += '<div class="cfs-list-item">';
+        html += '  <div class="cfs-list-meta">';
+        html += '    <div class="cfs-list-title" title="' + esc(v.filename) + '">' + esc(v.filename) + '</div>';
+        html += '    <div class="cfs-list-sub">' + esc(fmtBytes(v.size)) + (dt ? ' &middot; ' + esc(dt) : '') + '</div>';
+        html += '  </div>';
+        html += '  <div style="display:flex;gap:4px;flex-shrink:0;">';
+        html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-primary" data-action="tl-play" data-idx="' + idx + '">Play</button>';
+        html += '    <a class="cfs-btn cfs-btn-sm" href="' + esc(v.url) + '" download="' + esc(v.filename) + '" style="text-decoration:none;">Save</a>';
+        html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-danger" data-action="tl-delete" data-idx="' + idx + '">Del</button>';
+        html += '  </div>';
+        html += '</div>';
+      });
+    }
+    return html;
+  }
+
+  function renderAiHealthTab(locked) {
+    let html = '';
+
+    // 1. Storage Usage
+    html += '<div class="cfs-sec-title">Printer Storage (' + esc((state.diskInfo && state.diskInfo.path) || '/mnt/UDISK') + ')</div>';
+    if (state.diskInfo) {
+      const d = state.diskInfo;
+      const barCls = d.percent >= 90 ? 'err' : d.percent >= 80 ? 'warn' : 'ok';
+      html += '<div class="cfs-tool-row" style="flex-direction:column;align-items:stretch;gap:4px;">';
+      html += '  <div style="display:flex;justify-content:space-between;font-size:12px;">';
+      html += '    <span><strong>' + esc(fmtBytes(d.free)) + ' free</strong> of ' + esc(fmtBytes(d.total)) + '</span>';
+      html += '    <span>' + esc(d.percent) + '% used</span>';
+      html += '  </div>';
+      html += '  <div class="cfs-bar-track"><div class="cfs-bar-fill ' + barCls + '" style="width:' + esc(Math.min(100, d.percent)) + '%;"></div></div>';
+      if (d.percent >= 80) {
+        html += '  <div style="font-size:11px;color:var(--cfs-warn);">Low disk space can cause print/upload failures. Delete old G-codes or timelapses to free space.</div>';
+      }
+      html += '</div>';
+    } else {
+      html += '<div class="cfs-tool-row"><span style="font-size:11.5px;color:var(--cfs-text-muted);">Storage metrics unavailable (re-run install.sh to install k2_extras).</span></div>';
+    }
+
+    // 2. K2 / CFS Error Code Decoder
+    html += '<div class="cfs-sec-title">K2 / CFS Error Code Decoder</div>';
+    if (state.lastK2Error) {
+      html += '<div class="cfs-err-card">';
+      html += '  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">';
+      html += '    <span class="cfs-err-code">Active: ' + esc(state.lastK2Error.code) + ' &mdash; ' + esc(state.lastK2Error.title) + '</span>';
+      html += '    <button class="cfs-btn cfs-btn-sm cfs-btn-danger" data-action="ai-clear-err" ' + (locked ? 'disabled' : '') + '>Clear Error</button>';
+      html += '  </div>';
+      html += '  <div class="cfs-err-fix">' + esc(state.lastK2Error.fix) + '</div>';
+      html += '</div>';
+    }
+    html += '<div class="cfs-tool-row">';
+    html += '  <input class="cfs-input" style="flex:1;padding:5px 8px;font-size:12px;" data-ai-input="errorLookupQuery" placeholder="Look up K2 code (e.g. FR2836, CM2784, TC2841)..." value="' + esc(state.errorLookupQuery || '') + '" />';
+    html += '</div>';
+    const q = (state.errorLookupQuery || '').trim();
+    if (q) {
+      const dec = decodeK2Error(q, '');
+      html += '<div class="cfs-list-item" style="flex-direction:column;align-items:flex-start;">';
+      html += '  <div class="cfs-list-title">' + esc(dec.code) + ' &mdash; ' + esc(dec.title) + '</div>';
+      html += '  <div class="cfs-list-sub" style="color:var(--cfs-text);margin-top:3px;">' + esc(dec.fix) + '</div>';
+      html += '</div>';
+    }
+
+    // 3. Printer Totals & Maintenance Schedule
+    const totalH = getTotalPrintHours();
+    html += '<div class="cfs-sec-title">Print Stats &amp; Maintenance Schedule</div>';
+    if (state.historyTotals) {
+      const ht = state.historyTotals;
+      const filM = ((Number(ht.total_filament_used) || 0) / 1000).toFixed(1);
+      html += '<div class="cfs-temp-strip">';
+      html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Print Hours</div><div class="cfs-temp-val">' + esc(totalH.toFixed(1)) + ' h</div></div>';
+      html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Filament</div><div class="cfs-temp-val">' + esc(filM) + ' m</div></div>';
+      html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Jobs</div><div class="cfs-temp-val">' + esc(ht.total_jobs || 0) + '</div></div>';
+      html += '</div>';
+    }
+    DEFAULT_MAINT_ITEMS.forEach(function (item) {
+      const lastH = Number(state.maintDone[item.id] || 0);
+      const since = Math.max(0, totalH - lastH);
+      const pct = Math.min(100, Math.round((since / item.intervalH) * 100));
+      const overdue = since >= item.intervalH;
+      const barCls = overdue ? 'err' : pct >= 80 ? 'warn' : 'ok';
+      html += '<div class="cfs-list-item">';
+      html += '  <div class="cfs-list-meta">';
+      html += '    <div class="cfs-list-title" title="' + esc(item.tip) + '">' + esc(item.name) + '</div>';
+      html += '    <div class="cfs-bar-track"><div class="cfs-bar-fill ' + barCls + '" style="width:' + esc(pct) + '%;"></div></div>';
+      html += '    <div class="cfs-list-sub">' + esc(since.toFixed(1)) + 'h / ' + esc(item.intervalH) + 'h' + (overdue ? ' &middot; <strong style="color:var(--cfs-err);">Due now</strong>' : '') + '</div>';
+      html += '  </div>';
+      html += '  <button class="cfs-btn cfs-btn-sm" data-action="maint-done" data-maint-id="' + esc(item.id) + '" title="' + esc(item.tip) + '">Mark Done</button>';
+      html += '</div>';
+    });
+
+    return html;
+  }
+
   // =========================================================================
-  // Render Slot Filament Editor Modal
+  // Render Modals (Slot Filament Editor, CFS Print Launcher, Timelapse Preview)
   // =========================================================================
+  function closeAllModals() {
+    state.editModal = null;
+    state.printModal = null;
+    state.timelapsePreview = null;
+    renderModal();
+  }
+
   function renderModal() {
-    if (!state.editModal) {
+    if (!state.editModal && !state.printModal && !state.timelapsePreview) {
       if (modalEl && modalEl.parentNode) modalEl.parentNode.removeChild(modalEl);
       modalEl = null;
       return;
@@ -1871,11 +3213,44 @@
     }
     modalEl.classList.toggle('cfs-light', isLightTheme());
 
+    if (state.timelapsePreview) {
+      const tp = state.timelapsePreview;
+      let html = '<div class="cfs-modal cfs-modal-lg">';
+      html += '  <div class="cfs-modal-hdr">';
+      html += '    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(tp.filename) + '</span>';
+      html += '    <button class="cfs-icon-btn" data-modal-action="close" title="Close">&times;</button>';
+      html += '  </div>';
+      html += '  <div class="cfs-modal-body">';
+      html += '    <video class="cfs-video-player" controls autoplay playsinline src="' + esc(tp.url) + '"></video>';
+      html += '  </div>';
+      html += '  <div class="cfs-modal-ftr">';
+      html += '    <a class="cfs-btn" href="' + esc(tp.url) + '" download="' + esc(tp.filename) + '" style="text-decoration:none;">Download MP4</a>';
+      html += '    <button class="cfs-btn cfs-btn-primary" data-modal-action="close">Close</button>';
+      html += '  </div>';
+      html += '</div>';
+      modalEl.innerHTML = html;
+      return;
+    }
+
+    if (state.printModal) {
+      renderPrintLauncherModal();
+      return;
+    }
+
     const m = state.editModal;
     const brands = Array.from(new Set(state.materialsCatalog.map(function (c) { return c.brand; }))).sort();
     const types = Array.from(new Set(['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PLA-CF', 'PETG-CF', 'PA', 'PA-CF', 'PC'].concat(
       state.materialsCatalog.map(function (c) { return c.type; })
     ))).sort();
+
+    // Collect other occupied slots for "Copy from Slot"
+    const copyCandidates = [];
+    buildUnifiedUnits().forEach(function (u) {
+      if (!u.connected) return;
+      u.slots.forEach(function (s) {
+        if (s.occupied && s.id !== m.slotId) copyCandidates.push(s);
+      });
+    });
 
     let html = '<div class="cfs-modal">';
     html += '  <div class="cfs-modal-hdr">';
@@ -1884,17 +3259,39 @@
     html += '  </div>';
     html += '  <div class="cfs-modal-body">';
 
-    // Preset picker from printer catalog
+    // Preset picker (Custom Presets + Printer Catalog)
+    html += '    <div class="cfs-field">';
+    html += '      <label>Quick Preset (Custom &amp; K2 Filament Database)</label>';
+    html += '      <select class="cfs-select" data-modal-field="preset">';
+    html += '        <option value="">-- Choose a preset to auto-fill --</option>';
+    if (state.customPresets.length > 0) {
+      html += '        <optgroup label="My Custom Presets">';
+      for (let i = 0; i < state.customPresets.length; i++) {
+        const cp = state.customPresets[i];
+        html += '<option value="custom:' + i + '">&#9733; ' + esc(cp.brand + ' — ' + cp.name + ' (' + cp.type + ', ' + cp.minTemp + '-' + cp.maxTemp + '°C, PA ' + cp.pressure + ')') + '</option>';
+      }
+      html += '        </optgroup>';
+    }
     if (state.materialsCatalog.length > 0) {
-      html += '    <div class="cfs-field">';
-      html += '      <label>Quick Preset (from K2 Filament Database)</label>';
-      html += '      <select class="cfs-select" data-modal-field="preset">';
-      html += '        <option value="">-- Choose a preset to auto-fill --</option>';
+      html += '        <optgroup label="K2 Filament Database">';
       for (let i = 0; i < state.materialsCatalog.length; i++) {
         const c = state.materialsCatalog[i];
         const sel = c.id === m.rfid && c.name === m.name ? ' selected' : '';
-        html += '<option value="' + i + '"' + sel + '>' + esc(c.brand + ' — ' + c.name + ' (' + c.type + ', ' + c.minTemp + '-' + c.maxTemp + '°C)') + '</option>';
+        html += '<option value="cat:' + i + '"' + sel + '>' + esc(c.brand + ' — ' + c.name + ' (' + c.type + ', ' + c.minTemp + '-' + c.maxTemp + '°C)') + '</option>';
       }
+      html += '        </optgroup>';
+    }
+    html += '      </select>';
+    html += '    </div>';
+
+    if (copyCandidates.length > 0) {
+      html += '    <div class="cfs-field">';
+      html += '      <label>Copy From Another CFS Slot</label>';
+      html += '      <select class="cfs-select" data-modal-field="copySlot">';
+      html += '        <option value="">-- Copy brand, type, color, temp &amp; PA from slot --</option>';
+      copyCandidates.forEach(function (s) {
+        html += '<option value="' + esc(s.id) + '">' + esc(s.id + ' — ' + (s.name || s.type || 'Filament') + (s.colorHex ? ' (' + s.colorHex.toUpperCase() + ')' : '')) + '</option>';
+      });
       html += '      </select>';
       html += '    </div>';
     }
@@ -1929,16 +3326,132 @@
     html += '      <div class="cfs-field"><label>PA (Pressure)</label><input type="number" min="0" max="0.5" step="0.002" class="cfs-input" data-modal-field="pressure" value="' + esc(m.pressure) + '" /></div>';
     html += '    </div>';
 
+    // Manual Spool Weight Estimator
+    html += '    <div class="cfs-field-row">';
+    html += '      <div class="cfs-field"><label>Remaining Weight (g, opt.)</label><input type="number" min="0" max="5000" step="10" placeholder="e.g. 1000" class="cfs-input" data-modal-field="remainG" value="' + esc(m.remainG === '' || m.remainG == null ? '' : m.remainG) + '" /></div>';
+    html += '      <div class="cfs-field"><label>Full Spool Size (g)</label><input type="number" min="100" max="5000" step="50" class="cfs-input" data-modal-field="capacityG" value="' + esc(m.capacityG || 1000) + '" /></div>';
+    html += '    </div>';
+
+    if (state.customPresets.length > 0) {
+      html += '    <div class="cfs-field">';
+      html += '      <label>Saved Custom Presets (click &times; to remove)</label>';
+      html += '      <div class="cfs-chips">';
+      state.customPresets.forEach(function (cp, idx) {
+        html += '<span class="cfs-chip"><span class="cfs-swatch-sm" style="width:10px;height:10px;background:' + esc(cp.colorHex || '#888') + ';"></span>' + esc(cp.brand + ' ' + cp.name) +
+          ' <button type="button" style="border:none;background:none;color:inherit;cursor:pointer;padding:0 2px;font-weight:700;" data-modal-action="del-preset" data-preset-idx="' + idx + '" title="Delete preset">&times;</button></span>';
+      });
+      html += '      </div>';
+      html += '    </div>';
+    }
+
     html += '    <datalist id="k2-cfs-brands">' + brands.map(function (b) { return '<option value="' + esc(b) + '">'; }).join('') + '</datalist>';
     html += '    <datalist id="k2-cfs-types">' + types.map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>';
 
     html += '  </div>';
-    html += '  <div class="cfs-modal-ftr">';
-    html += '    <button class="cfs-btn" data-modal-action="close">Cancel</button>';
-    html += '    <button class="cfs-btn cfs-btn-primary" data-modal-action="save">Save to Printer</button>';
+    html += '  <div class="cfs-modal-ftr" style="justify-content:space-between;flex-wrap:wrap;">';
+    html += '    <div style="display:flex;gap:6px;">';
+    html += '      <button class="cfs-btn" data-modal-action="save-preset" title="Save these values as a reusable custom preset">Save Preset</button>';
+    if (m.boxId > 0) {
+      html += '      <button class="cfs-btn cfs-btn-danger" data-modal-action="clear-slot" title="Clear manual slot metadata">Clear Slot</button>';
+    }
+    html += '    </div>';
+    html += '    <div style="display:flex;gap:8px;">';
+    html += '      <button class="cfs-btn" data-modal-action="close">Cancel</button>';
+    html += '      <button class="cfs-btn cfs-btn-primary" data-modal-action="save">Save to Printer</button>';
+    html += '    </div>';
     html += '  </div>';
     html += '</div>';
 
+    modalEl.innerHTML = html;
+  }
+
+  function renderPrintLauncherModal() {
+    const pm = state.printModal;
+    const units = buildUnifiedUnits().filter(function (u) { return u.connected; });
+    const allSlots = [];
+    units.forEach(function (u) {
+      u.slots.forEach(function (s) { allSlots.push(s); });
+    });
+    const q = (pm.search || '').trim().toLowerCase();
+    const filtered = pm.files.filter(function (f) {
+      return !q || (f.path || '').toLowerCase().indexOf(q) !== -1;
+    }).slice(0, 60);
+
+    let html = '<div class="cfs-modal cfs-modal-lg">';
+    html += '  <div class="cfs-modal-hdr">';
+    html += '    <span>Start Print with CFS Slot Mapping</span>';
+    html += '    <button class="cfs-icon-btn" data-modal-action="close" title="Close">&times;</button>';
+    html += '  </div>';
+    html += '  <div class="cfs-modal-body">';
+
+    if (pm.metaError) {
+      html += '    <div class="cfs-banner cfs-banner-error"><span>' + esc(pm.metaError) + '</span></div>';
+    }
+    if (pm.loading) {
+      html += '    <div class="cfs-empty-state">Loading G-code files from Moonraker...</div>';
+    } else if (pm.files.length === 0) {
+      html += '    <div class="cfs-empty-state">No G-code files found on printer. Upload a sliced file first.</div>';
+    } else {
+      html += '    <div class="cfs-field">';
+      html += '      <label>Filter G-code Files</label>';
+      html += '      <input class="cfs-input" data-modal-field="printSearch" placeholder="Search filename..." value="' + esc(pm.search || '') + '" />';
+      html += '    </div>';
+      html += '    <div class="cfs-field">';
+      html += '      <label>Select G-code File (' + filtered.length + ' shown)</label>';
+      html += '      <select class="cfs-select" data-modal-field="printFile">';
+      filtered.forEach(function (f) {
+        const sel = f.path === pm.selectedFile ? ' selected' : '';
+        html += '<option value="' + esc(f.path) + '"' + sel + '>' + esc(f.path + ' (' + fmtBytes(f.size) + ')') + '</option>';
+      });
+      html += '      </select>';
+      html += '    </div>';
+
+      html += '    <div class="cfs-field">';
+      html += '      <label>Slicer Tool &rarr; CFS Slot Mapping</label>';
+      html += '      <div style="display:flex;flex-direction:column;gap:6px;">';
+      (pm.fileTools || []).forEach(function (t) {
+        const chosenId = (pm.mappings && pm.mappings[t.tool]) || 'EXT';
+        const chosenSlot = allSlots.find(function (s) { return s.id === chosenId; });
+        const typeMismatch = chosenSlot && t.type && t.type !== 'Any' && chosenSlot.type &&
+          chosenSlot.type.toUpperCase() !== t.type.toUpperCase();
+        html += '        <div class="cfs-map-row">';
+        html += '          <div style="display:flex;align-items:center;gap:6px;min-width:0;">';
+        html += '            <span class="cfs-swatch-sm" style="background:' + esc(t.colorHex || '#777') + ';"></span>';
+        html += '            <div style="min-width:0;"><strong>' + esc(t.tool) + '</strong> <span style="color:var(--cfs-text-muted);font-size:11px;">' + esc(t.type) + '</span></div>';
+        html += '          </div>';
+        html += '          <span style="color:var(--cfs-text-muted);">&rarr;</span>';
+        html += '          <div>';
+        html += '            <select class="cfs-select" style="padding:5px 7px;font-size:12px;" data-modal-field="mapTool" data-tool="' + esc(t.tool) + '">';
+        allSlots.forEach(function (s) {
+          const lbl = s.id + (s.occupied ? ' — ' + (s.name || s.type || 'Filament') + (s.colorHex ? ' ' + s.colorHex.toUpperCase() : '') : ' (Empty)');
+          html += '<option value="' + esc(s.id) + '"' + (chosenId === s.id ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+        });
+        html += '              <option value="EXT"' + (chosenId === 'EXT' ? ' selected' : '') + '>External Spool Holder</option>';
+        html += '            </select>';
+        if (typeMismatch) {
+          html += '            <div style="font-size:10.5px;color:var(--cfs-warn);margin-top:2px;">&#9888; Slicer expects ' + esc(t.type) + ', slot has ' + esc(chosenSlot.type) + '</div>';
+        }
+        html += '          </div>';
+        html += '        </div>';
+      });
+      html += '      </div>';
+      html += '    </div>';
+
+      html += '    <div class="cfs-field-row">';
+      html += '      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;text-transform:none;">' +
+        '<input type="checkbox" data-modal-field="useCfs"' + (pm.useCfs ? ' checked' : '') + ' /> Enable CFS &amp; Apply Mapping</label>';
+      html += '      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;text-transform:none;">' +
+        '<input type="checkbox" data-modal-field="autoLevel"' + (pm.autoLevel ? ' checked' : '') + ' /> Run Auto Bed Mesh</label>';
+      html += '    </div>';
+    }
+
+    html += '  </div>';
+    html += '  <div class="cfs-modal-ftr">';
+    html += '    <button class="cfs-btn" data-modal-action="close">Cancel</button>';
+    html += '    <button class="cfs-btn cfs-btn-primary" data-modal-action="start-mapped-print" ' + (!pm.selectedFile || pm.starting || isPrintingOrPaused() ? 'disabled' : '') + '>' +
+      (pm.starting ? 'Starting...' : 'Start Print') + '</button>';
+    html += '  </div>';
+    html += '</div>';
     modalEl.innerHTML = html;
   }
 
@@ -1952,6 +3465,9 @@
       if (unit) slot = unit.slots[Number(slotIdx)];
     }
     if (!slot) return;
+    state.printModal = null;
+    state.timelapsePreview = null;
+    const wRec = state.spoolWeights[slot.id] || {};
     state.editModal = {
       boxId: Number(boxId),
       slotIdx: Number(slotIdx),
@@ -1964,14 +3480,15 @@
       minTemp: slot.minTemp || 190,
       maxTemp: slot.maxTemp || 240,
       pressure: formatPa(slot.pressure) || '0.04',
+      remainG: wRec.remainG != null ? wRec.remainG : '',
+      capacityG: wRec.capacityG || 1000,
     };
     renderModal();
   }
 
   function handleModalClick(ev) {
     if (ev.target === modalEl) {
-      state.editModal = null;
-      renderModal();
+      closeAllModals();
       return;
     }
     const swatch = ev.target.closest('[data-modal-swatch]');
@@ -1984,28 +3501,75 @@
     if (!act) return;
     const action = act.getAttribute('data-modal-action');
     if (action === 'close') {
-      state.editModal = null;
-      renderModal();
+      closeAllModals();
     } else if (action === 'save' && state.editModal) {
       saveSlotEdit(state.editModal);
+    } else if (action === 'save-preset' && state.editModal) {
+      saveCustomPresetFromModal(state.editModal);
+    } else if (action === 'clear-slot' && state.editModal) {
+      clearSlotEdit(state.editModal);
+    } else if (action === 'del-preset') {
+      deleteCustomPreset(Number(act.getAttribute('data-preset-idx')));
+    } else if (action === 'start-mapped-print') {
+      startMappedPrint();
     }
   }
 
   function handleModalChange(ev) {
-    if (!state.editModal) return;
     const field = ev.target.getAttribute('data-modal-field');
     if (!field) return;
+
+    if (state.printModal) {
+      if (field === 'printFile') {
+        selectPrintFile(ev.target.value);
+      } else if (field === 'mapTool') {
+        const tool = ev.target.getAttribute('data-tool');
+        if (tool) state.printModal.mappings[tool] = ev.target.value;
+        renderModal();
+      } else if (field === 'useCfs') {
+        state.printModal.useCfs = !!ev.target.checked;
+      } else if (field === 'autoLevel') {
+        state.printModal.autoLevel = !!ev.target.checked;
+      }
+      return;
+    }
+
+    if (!state.editModal) return;
     if (field === 'preset') {
-      const idx = Number(ev.target.value);
-      const preset = state.materialsCatalog[idx];
+      const val = String(ev.target.value || '');
+      let preset = null;
+      if (val.indexOf('custom:') === 0) {
+        preset = state.customPresets[Number(val.slice(7))];
+      } else if (val.indexOf('cat:') === 0) {
+        preset = state.materialsCatalog[Number(val.slice(4))];
+      }
       if (preset) {
-        state.editModal.rfid = preset.id;
+        state.editModal.rfid = preset.id || '00001';
         state.editModal.vendor = preset.brand;
         state.editModal.type = preset.type;
         state.editModal.name = preset.name;
+        if (preset.colorHex) state.editModal.colorHex = preset.colorHex;
         state.editModal.minTemp = preset.minTemp;
         state.editModal.maxTemp = preset.maxTemp;
         state.editModal.pressure = formatPa(preset.pressure) || '0.04';
+        renderModal();
+      }
+    } else if (field === 'copySlot') {
+      const srcId = ev.target.value;
+      if (!srcId) return;
+      let src = null;
+      buildUnifiedUnits().forEach(function (u) {
+        u.slots.forEach(function (s) { if (s.id === srcId) src = s; });
+      });
+      if (src) {
+        state.editModal.rfid = src.rfid || '00001';
+        state.editModal.vendor = src.vendor || 'Generic';
+        state.editModal.type = src.type || 'PLA';
+        state.editModal.name = src.name || 'Generic PLA';
+        if (src.colorHex) state.editModal.colorHex = src.colorHex;
+        state.editModal.minTemp = src.minTemp || 190;
+        state.editModal.maxTemp = src.maxTemp || 240;
+        state.editModal.pressure = formatPa(src.pressure) || '0.04';
         renderModal();
       }
     } else if (field === 'colorHex') {
@@ -2015,9 +3579,18 @@
   }
 
   function handleModalInput(ev) {
-    if (!state.editModal) return;
     const field = ev.target.getAttribute('data-modal-field');
-    if (!field || field === 'preset') return;
+    if (!field || field === 'preset' || field === 'copySlot') return;
+    if (state.printModal) {
+      if (field === 'printSearch') {
+        state.printModal.search = ev.target.value;
+        renderModal();
+        const inp = modalEl && modalEl.querySelector('[data-modal-field="printSearch"]');
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      }
+      return;
+    }
+    if (!state.editModal) return;
     if (field === 'colorHexText') {
       const parsed = parseColorHex(ev.target.value);
       if (parsed) {
@@ -2171,13 +3744,23 @@
         }
         break;
       }
-      case 'unload':
+      case 'open-print-launcher':
+        openPrintLauncher();
+        break;
+      case 'dismiss-k2-err':
+        state.lastK2Error = null;
+        renderAll();
+        break;
+      case 'unload': {
+        const activeObj = getActiveSlotObj();
+        const uBoxId = activeObj ? activeObj.boxId : 1;
+        const uSlotIdx = activeObj ? activeObj.slotIdx : 0;
         if (state.c9999Connected) {
           requestConfirm({
             type: 'ws9999',
             label: 'Unload Active Filament' + (activeSlot ? ' (' + activeSlot + ')' : ''),
-            detail: 'Cuts and retracts filament using native K2 feedInOrOut.',
-            payload: { method: 'set', params: { feedInOrOut: { boxId: 1, materialId: 0, isFeed: 0 } } },
+            detail: 'Cuts and retracts filament using native K2 feedInOrOut (box ' + uBoxId + ', slot ' + uSlotIdx + ').',
+            payload: { method: 'set', params: { feedInOrOut: { boxId: uBoxId, materialId: uSlotIdx, isFeed: 0 } } },
           });
         } else {
           requestConfirm({
@@ -2188,6 +3771,7 @@
           });
         }
         break;
+      }
       case 'scan-rfid': {
         const unitNum = btn.getAttribute('data-unit') || '1';
         const gcode = buildRefreshRfidGcode(unitNum);
@@ -2200,11 +3784,29 @@
         break;
       }
       case 'clear-error':
+        state.lastK2Error = null;
         if (state.c9999Connected) c9999Send({ method: 'set', params: { cleanErr: 1 } });
         sendGcode(CONFIG.macros.clearError || 'BOX_ERROR_CLEAR', 'Clear CFS Error');
         break;
     }
     if (hadDeferred) renderCfsCard();
+  }
+
+  function handleAiInput(ev) {
+    const key = ev.target && ev.target.getAttribute('data-ai-input');
+    if (!key) return;
+    if (key === 'purgeTemp') {
+      state.purgeTemp = Math.max(170, Math.min(320, Number(ev.target.value) || 220));
+      writePref('purge_temp', state.purgeTemp);
+    } else if (key === 'purgeLen') {
+      state.purgeLen = Math.max(10, Math.min(250, Number(ev.target.value) || 50));
+      writePref('purge_len', state.purgeLen);
+    } else if (key === 'errorLookupQuery') {
+      state.errorLookupQuery = ev.target.value;
+      renderAiCard();
+      const inp = aiCardEl && aiCardEl.querySelector('[data-ai-input="errorLookupQuery"]');
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    }
   }
 
   function handleAiClick(ev) {
@@ -2225,6 +3827,21 @@
         writePref('ai_collapsed', state.aiCollapsed);
         renderAll();
         break;
+      case 'ai-tab': {
+        const tab = btn.getAttribute('data-tab');
+        if (tab) {
+          state.aiTab = tab;
+          writePref('ai_tab', tab);
+          if (tab === 'timelapses' && state.timelapses.length === 0 && !state.timelapseLoading) {
+            fetchTimelapses();
+          } else if (tab === 'health') {
+            fetchDiskUsage();
+            fetchHistoryTotals();
+          }
+          renderAiCard();
+        }
+        break;
+      }
       case 'ai-debug':
         state.aiShowDebug = !state.aiShowDebug;
         writePref('ai_debug', state.aiShowDebug);
@@ -2238,13 +3855,13 @@
         break;
       }
       case 'ai-refresh':
-        if (state.c9999Connected) {
-          requestC9999Snapshot();
-          showAiToast('info', 'Requested latest settings from Port 9999.');
-        } else {
-          connectC9999();
-          showAiToast('info', 'Reconnecting to Port 9999...');
-        }
+        if (state.c9999Connected) requestC9999Snapshot();
+        else connectC9999();
+        pollMoonrakerOnce();
+        fetchDiskUsage();
+        fetchHistoryTotals();
+        if (state.aiTab === 'timelapses') fetchTimelapses();
+        showAiToast('info', 'Refreshed K2 controls & metrics.');
         break;
       case 'ai-dismiss-toast':
         state.aiToast = null;
@@ -2262,6 +3879,143 @@
         const val = Number(btn.getAttribute('data-val'));
         const lbl = btn.getAttribute('data-label') || key;
         setAiSetting(key, val, lbl);
+        break;
+      }
+      case 'set-speed': {
+        const pct = Math.max(25, Math.min(200, Number(btn.getAttribute('data-pct')) || 100));
+        sendGcode('M220 S' + pct, 'Speed ' + pct + '%', { allowWhilePrinting: true, target: 'ai' });
+        break;
+      }
+      case 'req-notify-perm':
+        if (typeof Notification !== 'undefined') {
+          Notification.requestPermission().then(function (p) {
+            if (p === 'granted') {
+              state.alertsCfg.desktop = true;
+              writePref('alerts_cfg', state.alertsCfg);
+              showAiToast('success', 'Desktop notifications enabled.');
+            } else {
+              showAiToast('warn', 'Notification permission: ' + p);
+            }
+            renderAiCard();
+          });
+        }
+        break;
+      case 'test-alert':
+        fireAlert('ok', 'K2 Plus Fluidd Alerts Active', 'You will be notified on print events and alerts.');
+        showAiToast('info', 'Played test chime.');
+        break;
+      case 'alert-toggle': {
+        const key = btn.getAttribute('data-key');
+        if (!key) break;
+        const next = !state.alertsCfg[key];
+        state.alertsCfg[key] = next;
+        if (key === 'onComplete') {
+          state.alertsCfg.onPause = next;
+          state.alertsCfg.onError = next;
+        }
+        writePref('alerts_cfg', state.alertsCfg);
+        updateTabTitle();
+        renderAiCard();
+        break;
+      }
+      case 'preheat':
+        startPreheatPreset(btn.getAttribute('data-preset'));
+        break;
+      case 'cancel-soak':
+        state.soakTimer = null;
+        renderAiCard();
+        break;
+      case 'cooldown':
+        state.soakTimer = null;
+        sendGcode('TURN_OFF_HEATERS\n' + buildChamberHeaterGcode(0), 'Cooldown All Heaters', { target: 'ai' });
+        break;
+      case 'tool-purge': {
+        const t = Math.max(170, Math.min(320, Math.round(Number(state.purgeTemp) || 220)));
+        const len = Math.max(10, Math.min(250, Math.round(Number(state.purgeLen) || 50)));
+        const lines = ['SAVE_GCODE_STATE NAME=k2_purge', 'M109 S' + t];
+        if (hasCommand('BOX_GO_TO_EXTRUDE_POS')) lines.push('BOX_GO_TO_EXTRUDE_POS');
+        lines.push('M83', 'G1 E' + len + ' F240', 'G1 E-2 F1800');
+        if (hasCommand('BOX_NOZZLE_CLEAN')) lines.push('BOX_NOZZLE_CLEAN');
+        lines.push('RESTORE_GCODE_STATE NAME=k2_purge');
+        requestAiConfirm({
+          label: 'Purge ' + len + 'mm at ' + t + '°C',
+          detail: 'Heats nozzle to ' + t + '°C and purges ' + len + 'mm into the waste chute.',
+          gcode: lines.join('\n'),
+        });
+        break;
+      }
+      case 'tool-macro': {
+        const m = btn.getAttribute('data-macro');
+        if (m === 'wipe') {
+          const cmd = hasCommand('BOX_NOZZLE_CLEAN') ? 'BOX_NOZZLE_CLEAN' : 'NOZZLE_CLEAR';
+          requestAiConfirm({ label: 'Run Nozzle Wipe', detail: 'Executes ' + cmd + '.', gcode: cmd });
+        } else if (m === 'cut') {
+          const cmd = hasCommand('BOX_CUT_MATERIAL') ? 'BOX_CUT_MATERIAL' : 'CR_BOX_CUT';
+          requestAiConfirm({ label: 'Cut Filament', detail: 'Moves toolhead to cutter block and runs ' + cmd + '.', gcode: cmd });
+        } else if (m === 'park') {
+          requestAiConfirm({
+            label: 'Park for Maintenance',
+            detail: 'Homes if needed, then moves toolhead front-center (X175 Y40 Z150).',
+            gcode: 'G28\nG90\nG1 Z150 F1200\nG1 X175 Y40 F6000',
+          });
+        } else if (m === 'mesh') {
+          requestAiConfirm({ label: 'Auto Bed Mesh Calibration', detail: 'Runs G28 + BED_MESH_CALIBRATE.', gcode: 'G28\nBED_MESH_CALIBRATE' });
+        } else if (m === 'shaper') {
+          requestAiConfirm({ label: 'Input Shaper Calibration', detail: 'Runs G28 + SHAPER_CALIBRATE (takes ~3 min).', gcode: 'G28\nSHAPER_CALIBRATE' });
+        }
+        break;
+      }
+      case 'ai-confirm-no':
+        clearAiPendingConfirm();
+        renderAiCard();
+        break;
+      case 'ai-confirm-yes': {
+        const p = state.aiPendingConfirm;
+        if (!p) break;
+        clearAiPendingConfirm();
+        if (p.fn) p.fn();
+        else if (p.gcode) sendGcode(p.gcode, p.label, { target: 'ai' });
+        break;
+      }
+      case 'refresh-timelapses':
+        fetchTimelapses();
+        break;
+      case 'tl-play': {
+        const v = state.timelapses[Number(btn.getAttribute('data-idx'))];
+        if (v) {
+          state.editModal = null;
+          state.printModal = null;
+          state.timelapsePreview = { filename: v.filename, url: v.url };
+          renderModal();
+        }
+        break;
+      }
+      case 'tl-delete': {
+        const v = state.timelapses[Number(btn.getAttribute('data-idx'))];
+        if (v) {
+          requestAiConfirm({
+            label: 'Delete Timelapse',
+            detail: 'Permanently delete ' + v.filename + ' (' + fmtBytes(v.size) + ') from printer storage?',
+            fn: function () { deleteTimelapse(v.filename, v.source); },
+          });
+        }
+        break;
+      }
+      case 'ai-clear-err':
+        state.lastK2Error = null;
+        if (state.c9999Connected) c9999Send({ method: 'set', params: { cleanErr: 1 } });
+        sendGcode(CONFIG.macros.clearError || 'BOX_ERROR_CLEAR', 'Clear K2 Error', { target: 'ai' });
+        renderAll();
+        break;
+      case 'maint-done': {
+        const id = btn.getAttribute('data-maint-id');
+        if (id) {
+          state.maintDone[id] = Number(getTotalPrintHours().toFixed(2));
+          writePref('maint_done', state.maintDone);
+          saveDbItem('maint_done', state.maintDone);
+          showAiToast('success', 'Maintenance item marked complete.');
+          renderAiCard();
+        }
         break;
       }
     }
@@ -2335,6 +4089,7 @@
       aiCardEl.addEventListener('pointerdown', beginAiPointer);
       aiCardEl.addEventListener('mousedown', beginAiPointer);
       aiCardEl.addEventListener('click', handleAiClick);
+      aiCardEl.addEventListener('input', handleAiInput);
       lastAiHtml = '';
     }
   }
@@ -2401,12 +4156,17 @@
     setTimeout(function () { mountCards(false); }, 1800);
 
     await detectMoonrakerBase();
+    await fetchPrinterObjectsList();
+    loadDbState();
     loadOptionalMaterialsJson();
     fetchGcodeHelp();
+    fetchDiskUsage();
+    fetchHistoryTotals();
     await pollMoonrakerOnce();
     connectMoonrakerWs();
     connectC9999();
     startPolling();
+    setInterval(tickSoakTimer, 1000);
   }
 
   if (document.readyState === 'loading') {

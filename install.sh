@@ -32,12 +32,15 @@ TARGET_JS="$FLUIDD_DIR/cfs-card.js"
 TARGET_MATS="$FLUIDD_DIR/cfs-materials.json"
 TARGET_CAM_HTML="$FLUIDD_DIR/camera.html"
 TARGET_SNAP_HTML="$FLUIDD_DIR/snapshot.html"
+TARGET_TL_LINK="$FLUIDD_DIR/timelapses"
 SCRIPT_TAG='<script src="/cfs-card.js" defer></script>'
 
 WEBCAM_PY="$MOONRAKER_DIR/components/webcam.py"
 WEBCAM_PY_BAK="$MOONRAKER_DIR/components/webcam.py.cfs-bak"
+EXTRAS_PY="$MOONRAKER_DIR/components/k2_extras.py"
 MOONRAKER_CONF="$MOONRAKER_DIR/moonraker.conf"
 MOONRAKER_CONF_BAK="$MOONRAKER_DIR/moonraker.conf.cfs-bak"
+TIMELAPSE_SRC_DIR="/mnt/UDISK/creality/userdata/delay_image/video"
 
 ACTION="install"
 for arg in "$@"; do
@@ -45,6 +48,7 @@ for arg in "$@"; do
     uninstall|--uninstall) ACTION="uninstall" ;;
     --camera-only) CAMERA_ONLY=1 ;;
     --skip-camera) SKIP_CAMERA=1 ;;
+    --skip-extras) SKIP_EXTRAS=1 ;;
   esac
 done
 
@@ -132,8 +136,17 @@ if [ "$ACTION" = "uninstall" ]; then
     echo "  Removed cfs-card.js script tag from $INDEX_HTML."
   fi
   rm -f "$TARGET_JS" "$TARGET_MATS" "$TARGET_CAM_HTML" "$TARGET_SNAP_HTML"
+  if [ -L "$TARGET_TL_LINK" ]; then
+    rm -f "$TARGET_TL_LINK"
+    echo "  Removed timelapse symlink $TARGET_TL_LINK."
+  fi
 
   MR_CHANGED=0
+  if [ -f "$EXTRAS_PY" ]; then
+    rm -f "$EXTRAS_PY"
+    echo "  Removed $EXTRAS_PY."
+    MR_CHANGED=1
+  fi
   if [ -f "$WEBCAM_PY_BAK" ]; then
     cp "$WEBCAM_PY_BAK" "$WEBCAM_PY"
     rm -f "$WEBCAM_PY_BAK"
@@ -141,16 +154,18 @@ if [ "$ACTION" = "uninstall" ]; then
     MR_CHANGED=1
   fi
 
-  if [ -f "$MOONRAKER_CONF" ] && grep -q '# BEGIN K2-FLUIDD-CAMERA' "$MOONRAKER_CONF"; then
+  if [ -f "$MOONRAKER_CONF" ] && grep -qE '^# BEGIN K2-FLUIDD-(CAMERA|EXTRAS)' "$MOONRAKER_CONF"; then
     TMP_CONF="${MOONRAKER_CONF}.cfs-tmp"
     awk '
       /^# BEGIN K2-FLUIDD-CAMERA/ { skip=1; next }
       /^# END K2-FLUIDD-CAMERA/ { skip=0; next }
+      /^# BEGIN K2-FLUIDD-EXTRAS/ { skip=1; next }
+      /^# END K2-FLUIDD-EXTRAS/ { skip=0; next }
       !skip { print }
     ' "$MOONRAKER_CONF" > "$TMP_CONF"
     mv "$TMP_CONF" "$MOONRAKER_CONF"
     chmod 644 "$MOONRAKER_CONF"
-    echo "  Removed K2Camera section from $MOONRAKER_CONF."
+    echo "  Removed K2 Fluidd sections from $MOONRAKER_CONF."
     MR_CHANGED=1
   elif [ -f "$MOONRAKER_CONF_BAK" ]; then
     cp "$MOONRAKER_CONF_BAK" "$MOONRAKER_CONF"
@@ -670,6 +685,73 @@ CAMCONF
   fi
 
   if [ "$MR_NEEDS_RESTART" = "1" ]; then
+    restart_moonraker
+  fi
+fi
+
+# =========================================================================
+# Part 3: K2 Extras Moonraker Component (Timelapses + UDISK Disk Usage)
+# =========================================================================
+if [ "${CAMERA_ONLY:-0}" != "1" ] && [ "${SKIP_EXTRAS:-0}" != "1" ]; then
+  echo ""
+  echo "Configuring K2 Extras (timelapse viewer + UDISK storage metrics)..."
+  EXTRAS_NEEDS_RESTART=0
+
+  # Symlink K2 timelapse video directory into Fluidd static root (read-only serving)
+  if [ -d "$TIMELAPSE_SRC_DIR" ] && [ ! -e "$TARGET_TL_LINK" ]; then
+    ln -s "$TIMELAPSE_SRC_DIR" "$TARGET_TL_LINK"
+    echo "  Linked $TARGET_TL_LINK -> $TIMELAPSE_SRC_DIR"
+  elif [ -L "$TARGET_TL_LINK" ]; then
+    echo "  Timelapse symlink already present at $TARGET_TL_LINK."
+  fi
+
+  if [ -d "$MOONRAKER_DIR/components" ]; then
+    SRC_EXTRAS_PY="$(resolve_asset 'k2_extras.py' 'class K2Extras')"
+    cp "$SRC_EXTRAS_PY" "$EXTRAS_PY"
+    chmod 644 "$EXTRAS_PY"
+
+    PYTHON_BIN=""
+    if [ -x "/usr/share/moonraker-env/bin/python" ]; then
+      PYTHON_BIN="/usr/share/moonraker-env/bin/python"
+    elif command -v python3 >/dev/null 2>&1; then
+      PYTHON_BIN="python3"
+    fi
+
+    if [ -n "$PYTHON_BIN" ]; then
+      if "$PYTHON_BIN" -m py_compile "$EXTRAS_PY" 2>/dev/null; then
+        echo "  Installed and verified $EXTRAS_PY"
+        EXTRAS_NEEDS_RESTART=1
+      else
+        echo "  Warning: $EXTRAS_PY failed syntax check; removing." >&2
+        rm -f "$EXTRAS_PY"
+      fi
+    fi
+
+    if [ -f "$EXTRAS_PY" ] && [ -f "$MOONRAKER_CONF" ]; then
+      if [ ! -f "$MOONRAKER_CONF_BAK" ]; then
+        cp "$MOONRAKER_CONF" "$MOONRAKER_CONF_BAK"
+        echo "  Backed up $MOONRAKER_CONF -> $MOONRAKER_CONF_BAK"
+      fi
+      if grep -q '^\[k2_extras\]' "$MOONRAKER_CONF"; then
+        echo "  [k2_extras] section already present in $MOONRAKER_CONF."
+      else
+        cat >> "$MOONRAKER_CONF" <<'EXTCONF'
+
+# BEGIN K2-FLUIDD-EXTRAS
+[k2_extras]
+timelapse_dir: /mnt/UDISK/creality/userdata/delay_image/video
+disk_path: /mnt/UDISK
+timelapse_url_prefix: /timelapses
+# END K2-FLUIDD-EXTRAS
+EXTCONF
+        chmod 644 "$MOONRAKER_CONF"
+        echo "  Added [k2_extras] to $MOONRAKER_CONF"
+        EXTRAS_NEEDS_RESTART=1
+      fi
+    fi
+  fi
+
+  if [ "$EXTRAS_NEEDS_RESTART" = "1" ]; then
     restart_moonraker
   fi
 fi

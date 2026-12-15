@@ -28,6 +28,7 @@ scp -O \
   "$SCRIPT_DIR/cfs-card.js" \
   "$SCRIPT_DIR/camera.html" \
   "$SCRIPT_DIR/snapshot.html" \
+  "$SCRIPT_DIR/k2_extras.py" \
   "$SCRIPT_DIR/install.sh" \
   "root@$PRINTER_IP:$REMOTE_DIR/"
 

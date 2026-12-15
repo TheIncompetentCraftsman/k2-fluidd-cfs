@@ -1,10 +1,14 @@
-# K2 Plus CFS & AI/Print Controls for Fluidd
+# K2 Plus CFS, Tools & Camera Enhancements for Fluidd
 
 A lightweight, self-contained Fluidd drop-in mod for the **Creality K2 Plus** (`http://<printer-ip>:4408`). Without replacing Fluidd or modifying Creality's camera/Creality Print services, it adds:
 
-1. **CFS Filament System** — Live CFS units (`T1`–`T4`), External Spool Holder (`Box 0`), CFS settings, full filament slot editor, and safe Load/Unload/Scan RFID controls.
-2. **K2 AI & Print Controls** — Separate tile for AI camera detection switches (`aiSw`, `aiDetection`, `aiPausePrint`, `aiFirstFloor`) and core printer controls (`Chamber Light`, `Power-Loss Recovery`, `Filament Runout`, and `Time-Lapse Video`).
-3. **Fluidd Native Camera Card Fix** — Enables Fluidd's built-in **Camera** dashboard card, fullscreen camera view, and **Settings → Cameras** page using the K2 Plus's existing local WebRTC stream (`:8000/call/webrtc_local`) via `/camera.html` — leaving `cam_app`, `webrtc_local`, and Creality Print completely untouched.
+1. **CFS Filament System** — Live CFS units (`T1`–`T4`), External Spool Holder (`Box 0`), CFS settings, Auto-Refill backup pairing badges, full slot editor with Moonraker-synced custom presets & manual spool weight tracking, safe active-slot Load/Unload/Scan RFID controls, and a **Print with CFS Slot Mapping** launcher.
+2. **K2 Controls & Tools** — Tabbed dashboard tile covering:
+   - **Controls**: AI camera switches (`aiSw`, `aiDetection`, `aiPausePrint`, `aiFirstFloor`), core printer controls (`Chamber Light`, `Power-Loss Recovery`, `Filament Runout`, `Time-Lapse Video`), **Print Speed Mode** (`Silent 50%` / `Standard 100%` / `Sport 125%` / `Hyper 150%`), and **Browser Notifications, Sound Chimes & Live Tab Title**.
+   - **Preheat & Tools**: Live Nozzle/Bed/Chamber strip, one-click **Material Preheat & Chamber Heat-Soak** presets with countdown timer/alert, **Waste-Chute Filament Purge/Flush**, and safe auto-detected K2 maintenance macros (Nozzle Wipe, Cut Filament, Maintenance Park, Auto Bed Mesh, Input Shaper).
+   - **Timelapses**: Browse, play in-browser, download, and delete recorded K2 `.mp4` time-lapse videos directly from Fluidd (via the optional standalone `k2_extras.py` Moonraker component).
+   - **Health & Errors**: Live `/mnt/UDISK` free-space meter & low-disk warnings, built-in **K2 / CFS Error Code Decoder** (live + searchable lookup), Moonraker print history totals, and hour-based **Maintenance Schedule** tracker.
+3. **Fluidd Native Camera Card Fix (Enhanced)** — Enables Fluidd's built-in **Camera** dashboard card, fullscreen view, and **Settings → Cameras** using the K2 Plus's local WebRTC stream (`:8000/call/webrtc_local`) via `/camera.html`, with fast LAN connect, Chamber Light toggle, toggleable mini telemetry HUD, digital zoom/pan, Picture-in-Picture (PiP), PNG snapshots, and auto-disconnect when the tab is hidden so Creality Print always has clean camera access.
 
 Connects directly from your browser to both **Moonraker** (`:4408` / `:7125`) and Creality's local WebSocket (**port `9999`**).
 
@@ -32,66 +36,47 @@ python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw
 4. Open Fluidd (`http://<your-k2-ip>:4408`) and hard-refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`).
 
 ### Update
-Re-run the exact same install command above — it updates `/usr/share/fluidd/cfs-card.js` in place without duplicating the script tag or overwriting your original `index.html.cfs-bak` backup.
+Re-run the exact same install command above — it updates `/usr/share/fluidd/cfs-card.js`, `camera.html`, `snapshot.html`, and `k2_extras.py` in place without duplicating config sections or overwriting your `.cfs-bak` backups.
 
 ### Uninstall
 ```sh
 python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh',context=ssl._create_unverified_context()).read().decode())" | sh -s -- uninstall
 ```
-This restores your original `/usr/share/fluidd/index.html`, `/usr/share/moonraker/components/webcam.py`, and `/usr/share/moonraker/moonraker.conf` from `.cfs-bak` backups, removes `cfs-card.js`, `cfs-materials.json`, `camera.html`, and `snapshot.html`, and restarts Moonraker.
+This restores your original `/usr/share/fluidd/index.html`, `/usr/share/moonraker/components/webcam.py`, and `/usr/share/moonraker/moonraker.conf` from `.cfs-bak` backups, removes `cfs-card.js`, `cfs-materials.json`, `camera.html`, `snapshot.html`, `k2_extras.py`, and the `/usr/share/fluidd/timelapses` symlink, and restarts Moonraker.
 
 ### Optional Install Flags
 - Camera fix only: append `sh -s -- --camera-only`
-- CFS & AI cards only (skip camera fix): append `sh -s -- --skip-camera`
+- Skip camera fix: append `sh -s -- --skip-camera`
+- Skip `k2_extras.py` Moonraker component (timelapse/disk endpoints): append `sh -s -- --skip-extras`
 
 ---
 
-## Features
+## Feature Highlights
 
 ### 1. CFS Filament System Card
-- **CFS Settings** (via port `9999` `boxConfig`):
-  - **Insertion Detection** (`cAutoFeed`)
-  - **Startup Detection** (`cSelfTest`)
-  - **Auto-Refill** (`autoRefill`)
-- **All Connected CFS Units (`T1`–`T4`) + External Spool Holder (`Box 0`)**:
-  - Filament color spool swatch (contrast-aware borders for black & white spools)
-  - Brand, Type, Name, Nozzle Min/Max Temp (°C), Pressure Advance (PA), RFID/Manual/Loaded badges, and remaining % bar for RFID spools
-  - Internal temperature (°C) and color-coded humidity (% RH)
-  - Active non-identity tool remaps from `box.map` (e.g., `T2A → T1B`)
-- **Click-to-Edit Filament Modal** (via port `9999` `modifyMaterial`):
-  - Quick Preset picker populated from the printer's own filament catalog (`reqMaterials` + `/mnt/UDISK/creality/userdata/box/material_database.json`)
-  - Edit **Brand**, **Type**, **Filament Name**, **Color** (color picker + quick swatches + hex), **Min/Max Nozzle Temp**, and **PA (Pressure Advance)**
-  - Syncs directly with the K2 Plus touchscreen and Creality Print *(official encrypted Creality RFID slots with `editStatus: 0` remain read-only as enforced by firmware)*
-- **Safe Filament Controls** (inline confirmation + automatically locked while printing or paused):
-  - **Load / Unload** (native K2 `feedInOrOut` on port `9999`, with Moonraker `BOX_QUIT_MATERIAL` / `CR_BOX_*` G-code fallback)
-  - **Scan RFID** (`BOX_INFO_REFRESH ADDR=<1-4> NUM=15`)
-  - **Clear Error** (`cleanErr` + `BOX_ERROR_CLEAR`)
+- **CFS Settings** (via port `9999` `boxConfig`): **Insertion Detection** (`cAutoFeed`), **Startup Detection** (`cSelfTest`), and **Auto-Refill** (`autoRefill`).
+- **Auto-Refill Pair Highlighting**: Automatically detects matching material + color slots and shows a `⇄` backup badge so you know before an overnight print which spools will seamlessly Auto-Refill.
+- **Enhanced Slot Editor Modal**:
+  - **Custom Presets** saved to Moonraker's built-in database (`k2_fluidd_cfs` namespace) so they sync across devices, grouped above the K2 Filament Database.
+  - **Copy From Slot** and **Clear Slot** one-click actions.
+  - **Manual Spool Weight Estimator**: Enter remaining grams for non-RFID spools and automatically deduct filament usage as prints run.
+- **Print with CFS Slot Mapping**: Browse Moonraker G-codes, auto-match slicer tool materials/colors (`T0`–`Tn`) to physical CFS slots (with material mismatch warnings), toggle Auto Bed Mesh, and start printing straight from Fluidd.
+- **Safe Filament Controls**: Active-slot Load/Unload (correctly targets the active `boxId` and `slotIdx` across chained CFS units `T1`–`T4`), Scan RFID, and Clear Error.
 
-### 2. K2 AI & Print Controls Card (Separate Dashboard Tile)
-- **AI Camera Detection** (via port `9999`):
-  - **AI Master Switch** (`aiSw`)
-  - **Spaghetti / Failure Detection** (`aiDetection`)
-  - **Pause on Failure** (`aiPausePrint`)
-  - **First-Layer Check** (`aiFirstFloor`)
-- **Printer Controls** (via port `9999`):
-  - **Chamber Light** (`lightSw`)
-  - **Power-Loss Recovery** (`powerLossSw`)
-  - **Filament Runout Detection** (`materialDetect`)
-  - **Time-Lapse Video** (`videoElapse`)
-- Built-in **Port 9999 WebSocket debug log** (toggle via the `i` icon in the card header) to inspect live messages and acknowledgments.
-- *Note: Advanced calibration toggles (`aiMode` sensitivity, `waste_Switch`, Auto PA, Flow Ratio, Bed Deformation Calibration, Smart Light) are not exposed by Creality's Port `9999` `web-server` API on firmware `1.1.8.0` and remain touchscreen-only.*
+### 2. K2 Controls & Tools Card
+- **Controls Tab**: AI camera toggles, core hardware toggles, **Print Speed Mode** (`50% / 100% / 125% / 150%`), **Live Tab Title** (`64% · 1h 12m • K2 Plus`), and **Browser Notifications & Sound Chimes** (print complete, paused/AI alert, errors, high CFS humidity, heat-soak complete).
+- **Preheat & Tools Tab**: Live Nozzle/Bed/Chamber readouts, **Material Preheat & Chamber Heat-Soak** presets with countdown timer, custom **Waste-Chute Filament Purge/Flush**, and safe maintenance macros (Nozzle Wipe, Cut Filament, Maintenance Park, Auto Bed Mesh, Input Shaper).
+- **Timelapses Tab**: Lists recorded K2 `.mp4` videos from `/mnt/UDISK/creality/userdata/delay_image/video/` with in-browser player, 1-click download, and safe deletion to free up disk space.
+- **Health & Errors Tab**: Live `/mnt/UDISK` storage bar (with low-space warnings), live + searchable **K2 / CFS Error Code Decoder** (`FR*`, `CM*`, `TC*`, `TE*`, `XS*`, `FO*`), Moonraker print history totals, and an interactive **Maintenance Schedule** tracker.
 
-Both cards match Fluidd's Dark & Light themes, can be collapsed independently, and can be moved between **Left column**, **Right column**, and **Top full-width**.
-
-### 3. Fluidd Native Camera Card Fix (Creality Print Safe)
-- Patches Moonraker's `/usr/share/moonraker/components/webcam.py` (with automatic `.cfs-bak` backup and `py_compile` verification) to expose the fields Fluidd v1.30+ requires (`uid`, `enabled`, `aspect_ratio`, `target_fps_idle`, `icon`, `extra_data`).
-- Adds a `[webcam K2Camera]` (`service: iframe`) entry to `/usr/share/moonraker/moonraker.conf` pointing to `/camera.html` and `/snapshot.html`.
-- Serves `/usr/share/fluidd/camera.html` which performs the native WebRTC handshake against `http://<printer-ip>:8000/call/webrtc_local` (with automatic reconnect, PNG snapshot download, and **auto-disconnect when the Fluidd tab is hidden** plus a 1-click **Pause/Resume** button so it never competes with Creality Print for camera connections).
-- Does **not** modify `cam_app`, `webrtc_local`, `web-server`, or `nginx.conf` — Creality Print and Creality Cloud continue working normally.
+### 3. Enhanced Fluidd Native Camera Card (`camera.html`)
+- Fast local LAN WebRTC handshake (bypasses external STUN wait on private LAN IPs; pass `?stun=1` if needed remotely).
+- Hover controls: **Chamber Light toggle**, **Mini Telemetry HUD toggle** (status, nozzle/bed/chamber temps, layer, ETA, bottom progress bar), **Digital Zoom & Pan** (`1x`–`4x` + drag), **Picture-in-Picture (PiP)**, **Fullscreen**, **Pause/Resume**, **Reconnect**, and **PNG Snapshot**.
+- Releases the WebRTC stream and light WebSocket automatically when the tab is hidden so Creality Print always has clean camera access.
 
 ---
 
-## Alternative: Deploy from a PC/Mac/Linux Computer
+## Deploy from a PC/Mac/Linux Computer
 
 ```sh
 git clone https://github.com/TheIncompetentCraftsman/k2-fluidd-cfs.git
@@ -100,6 +85,8 @@ sh deploy-from-pc.sh <your-k2-ip>
 ```
 > `deploy-from-pc.sh` uses `scp -O` (legacy SCP) because K2 Plus Dropbear does not include `sftp-server`.
 
-## Firmware Updates
+## Offline Preview
+Open `demo.html` directly in any browser to test all CFS, Print Launcher, Preheat/Tools, Timelapse, Error Decoder, and Health features interactively with simulated Moonraker & Port `9999` responses.
 
+## Firmware Updates
 K2 Plus OTA updates replace `/usr/share/fluidd/` (or switch A/B rootfs). After a firmware update, simply re-run the one-line install command above.

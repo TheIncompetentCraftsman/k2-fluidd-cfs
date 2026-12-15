@@ -25,13 +25,18 @@
       align-items: center;
       justify-content: center;
       background: #000;
+      overflow: hidden;
     }
+    .stage.zoomed { cursor: grab; }
+    .stage.dragging { cursor: grabbing; }
     video {
       width: 100%;
       height: 100%;
       display: block;
       object-fit: contain;
       background: #000;
+      transform-origin: center center;
+      will-change: transform;
     }
     .overlay {
       position: absolute;
@@ -45,6 +50,7 @@
       transition: opacity 0.2s ease;
       padding: 16px;
       text-align: center;
+      z-index: 6;
     }
     .overlay.hidden {
       opacity: 0;
@@ -89,20 +95,27 @@
       top: 8px;
       right: 8px;
       display: flex;
-      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 5px;
       opacity: 0;
       transition: opacity 0.18s ease;
-      z-index: 4;
+      z-index: 8;
+      max-width: calc(100% - 16px);
     }
     .stage:hover .controls,
     .stage.paused .controls,
-    .stage.error .controls {
+    .stage.error .controls,
+    .stage.zoomed .controls {
       opacity: 1;
     }
     .ctrl-btn {
       appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       border: 1px solid rgba(255, 255, 255, 0.18);
-      background: rgba(18, 18, 22, 0.72);
+      background: rgba(18, 18, 22, 0.76);
       color: rgba(255, 255, 255, 0.92);
       border-radius: 4px;
       padding: 4px 8px;
@@ -115,11 +128,94 @@
       background: rgba(33, 150, 243, 0.85);
       border-color: #2196f3;
     }
+    .ctrl-btn.is-on {
+      background: rgba(251, 192, 45, 0.28);
+      border-color: rgba(251, 192, 45, 0.82);
+      color: #ffe082;
+    }
+    .ctrl-btn.is-active {
+      background: rgba(33, 150, 243, 0.34);
+      border-color: rgba(33, 150, 243, 0.85);
+      color: #fff;
+    }
+    .hud {
+      position: absolute;
+      left: 10px;
+      bottom: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 9px;
+      border-radius: 6px;
+      background: rgba(14, 14, 18, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(5px);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: rgba(255, 255, 255, 0.92);
+      z-index: 5;
+      max-width: calc(100% - 20px);
+      pointer-events: none;
+    }
+    .hud.hidden { display: none; }
+    .hud-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .hud-sep { opacity: 0.35; }
+    .hud-state {
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-weight: 600;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: rgba(255, 255, 255, 0.14);
+    }
+    .hud-state.printing { background: rgba(33, 150, 243, 0.4); color: #90caf9; }
+    .hud-state.paused { background: rgba(251, 140, 0, 0.42); color: #ffcc80; }
+    .hud-state.error { background: rgba(255, 82, 82, 0.45); color: #ff8a80; }
+    .hud-state.complete { background: rgba(76, 175, 80, 0.42); color: #a5d6a7; }
+    .hud-progress {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.12);
+      z-index: 5;
+      pointer-events: none;
+    }
+    .hud-progress.hidden { display: none; }
+    .hud-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #2196f3, #42a5f5);
+      transition: width 0.5s ease;
+    }
+    .zoom-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 3px 7px;
+      border-radius: 4px;
+      background: rgba(18, 18, 22, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      font-size: 11px;
+      font-weight: 600;
+      z-index: 7;
+      display: none;
+    }
+    .stage.zoomed .zoom-badge { display: block; }
   </style>
 </head>
 <body>
   <div id="stage" class="stage">
     <video id="video" autoplay playsinline muted></video>
+    <div id="zoomBadge" class="zoom-badge">1.0x</div>
     <div id="overlay" class="overlay">
       <div class="spinner"></div>
       <div id="statusText" class="status-text">Connecting to K2 camera...</div>
@@ -127,10 +223,17 @@
       <button id="overlayBtn" class="action-btn" style="display:none;" type="button">Reconnect</button>
     </div>
     <div class="controls">
+      <button id="btnLight" class="ctrl-btn" type="button" title="Toggle Chamber Light">&#128161; Light</button>
+      <button id="btnHud" class="ctrl-btn" type="button" title="Toggle Telemetry HUD">HUD</button>
+      <button id="btnZoom" class="ctrl-btn" type="button" title="Cycle digital zoom (or scroll wheel on video)">1x</button>
+      <button id="btnPip" class="ctrl-btn" type="button" title="Picture-in-Picture" style="display:none;">PiP</button>
+      <button id="btnFull" class="ctrl-btn" type="button" title="Toggle Fullscreen">Full</button>
       <button id="btnPause" class="ctrl-btn" type="button" title="Pause stream (releases camera slot for Creality Print)">Pause</button>
       <button id="btnReload" class="ctrl-btn" type="button" title="Reconnect camera stream">Reconnect</button>
       <button id="btnSnap" class="ctrl-btn" type="button" title="Save PNG snapshot">Snapshot</button>
     </div>
+    <div id="hud" class="hud hidden"></div>
+    <div id="hudProgress" class="hud-progress hidden"><div id="hudProgressFill" class="hud-progress-fill"></div></div>
   </div>
 
   <script>
@@ -140,17 +243,27 @@
       var params = new URLSearchParams(window.location.search);
       var host = params.get('host') || window.location.hostname;
       var port = params.get('port') || '8000';
+      var forceStun = params.get('stun') === '1';
       var endpoint = 'http://' + host + ':' + port + '/call/webrtc_local';
 
       var stageEl = document.getElementById('stage');
       var videoEl = document.getElementById('video');
+      var zoomBadgeEl = document.getElementById('zoomBadge');
       var overlayEl = document.getElementById('overlay');
       var statusTextEl = document.getElementById('statusText');
       var statusSubEl = document.getElementById('statusSub');
       var overlayBtn = document.getElementById('overlayBtn');
+      var btnLight = document.getElementById('btnLight');
+      var btnHud = document.getElementById('btnHud');
+      var btnZoom = document.getElementById('btnZoom');
+      var btnPip = document.getElementById('btnPip');
+      var btnFull = document.getElementById('btnFull');
       var btnPause = document.getElementById('btnPause');
       var btnReload = document.getElementById('btnReload');
       var btnSnap = document.getElementById('btnSnap');
+      var hudEl = document.getElementById('hud');
+      var hudProgressEl = document.getElementById('hudProgress');
+      var hudProgressFillEl = document.getElementById('hudProgressFill');
 
       var pc = null;
       var connectToken = 0;
@@ -161,6 +274,82 @@
       var userPaused = false;
       var hiddenPaused = false;
       var hasFrame = false;
+
+      // Digital Zoom & Pan state
+      var zoomScale = 1;
+      var panX = 0;
+      var panY = 0;
+      var dragging = false;
+      var dragStartX = 0;
+      var dragStartY = 0;
+      var dragOrigX = 0;
+      var dragOrigY = 0;
+
+      // Chamber Light & HUD state
+      var c9999Ws = null;
+      var lightState = null;
+      var hudEnabled = readPref('k2_cam_hud', true);
+      var hudPollTimer = null;
+      var chamberObjName = null;
+      var hudData = {
+        state: null,
+        progress: 0,
+        nozzle: null,
+        nozzleTarget: null,
+        bed: null,
+        bedTarget: null,
+        chamber: null,
+        chamberTarget: null,
+        layer: null,
+        totalLayers: null,
+        printDuration: 0
+      };
+
+      function readPref(key, fallback) {
+        try {
+          var v = localStorage.getItem(key);
+          return v === null ? fallback : JSON.parse(v);
+        } catch (_) {
+          return fallback;
+        }
+      }
+
+      function writePref(key, val) {
+        try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+      }
+
+      function isLanHost(h) {
+        if (!h) return true;
+        if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || /\.local$/i.test(h)) return true;
+        if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
+        var m = /^172\.(\d+)\./.exec(h);
+        if (m) {
+          var second = Number(m[1]);
+          if (second >= 16 && second <= 31) return true;
+        }
+        return false;
+      }
+
+      function applyTransform() {
+        if (zoomScale <= 1.01) {
+          zoomScale = 1;
+          panX = 0;
+          panY = 0;
+        } else {
+          var rect = stageEl.getBoundingClientRect();
+          var maxX = ((zoomScale - 1) * rect.width) / 2;
+          var maxY = ((zoomScale - 1) * rect.height) / 2;
+          panX = Math.max(-maxX, Math.min(maxX, panX));
+          panY = Math.max(-maxY, Math.min(maxY, panY));
+        }
+        videoEl.style.transform = zoomScale > 1
+          ? 'translate(' + panX.toFixed(1) + 'px, ' + panY.toFixed(1) + 'px) scale(' + zoomScale.toFixed(2) + ')'
+          : '';
+        stageEl.classList.toggle('zoomed', zoomScale > 1);
+        zoomBadgeEl.textContent = zoomScale.toFixed(1) + 'x (drag to pan)';
+        btnZoom.textContent = zoomScale > 1 ? zoomScale.toFixed(1) + 'x' : '1x';
+        btnZoom.classList.toggle('is-active', zoomScale > 1);
+      }
 
       function setOverlay(mode, text, sub, btnLabel) {
         stageEl.classList.toggle('paused', mode === 'paused');
@@ -230,11 +419,15 @@
           return;
         }
 
+        var useLanFast = !forceStun && isLanHost(host);
+        var rtcConfig = useLanFast
+          ? { iceServers: [] }
+          : { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+        var gatherLimitMs = useLanFast ? 350 : 2000;
+
         var conn;
         try {
-          conn = new RTCPeerConnection({
-            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
-          });
+          conn = new RTCPeerConnection(rtcConfig);
         } catch (err) {
           scheduleReconnect('RTCPeerConnection init failed: ' + err.message);
           return;
@@ -304,8 +497,7 @@
           if (event.candidate === null) {
             sendOffer();
           } else if (!gatherTimer) {
-            // Ensure offline LANs without STUN connectivity still proceed quickly
-            gatherTimer = setTimeout(sendOffer, 2000);
+            gatherTimer = setTimeout(sendOffer, gatherLimitMs);
           }
         };
 
@@ -343,7 +535,7 @@
             if (conn.iceGatheringState === 'complete') {
               sendOffer();
             } else if (!gatherTimer) {
-              gatherTimer = setTimeout(sendOffer, 2500);
+              gatherTimer = setTimeout(sendOffer, gatherLimitMs + 300);
             }
           })
           .catch(function (err) {
@@ -352,6 +544,189 @@
           });
       }
 
+      // =========================================================================
+      // Chamber Light Toggle via Creality Port 9999
+      // =========================================================================
+      function updateLightBtn() {
+        var isOn = Number(lightState) === 1;
+        btnLight.classList.toggle('is-on', isOn);
+        btnLight.innerHTML = isOn ? '&#128161; Light ON' : '&#128161; Light';
+      }
+
+      function closeLightWs() {
+        if (c9999Ws) {
+          try { c9999Ws.close(); } catch (_) {}
+          c9999Ws = null;
+        }
+      }
+
+      function connectLightWs(sendToggleOnOpen) {
+        if (c9999Ws && c9999Ws.readyState === WebSocket.OPEN) {
+          if (sendToggleOnOpen) {
+            var next = Number(lightState) === 1 ? 0 : 1;
+            lightState = next;
+            updateLightBtn();
+            try { c9999Ws.send(JSON.stringify({ method: 'set', params: { lightSw: next } })); } catch (_) {}
+          }
+          return;
+        }
+        if (c9999Ws && c9999Ws.readyState === WebSocket.CONNECTING) return;
+        try {
+          c9999Ws = new WebSocket('ws://' + host + ':9999');
+        } catch (_) {
+          return;
+        }
+        c9999Ws.onopen = function () {
+          if (sendToggleOnOpen) {
+            var next = Number(lightState) === 1 ? 0 : 1;
+            lightState = next;
+            updateLightBtn();
+            try { c9999Ws.send(JSON.stringify({ method: 'set', params: { lightSw: next } })); } catch (_) {}
+          }
+        };
+        c9999Ws.onmessage = function (ev) {
+          try {
+            var msg = JSON.parse(ev.data);
+            if (msg && msg.lightSw !== undefined && msg.lightSw !== null) {
+              lightState = Number(msg.lightSw);
+              updateLightBtn();
+            }
+          } catch (_) {}
+        };
+        c9999Ws.onclose = function () { c9999Ws = null; };
+        c9999Ws.onerror = function () {};
+      }
+
+      // =========================================================================
+      // Mini Telemetry HUD (Moonraker HTTP poll while visible)
+      // =========================================================================
+      function fmtDuration(sec) {
+        var s = Math.max(0, Math.round(Number(sec) || 0));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        if (h > 0) return h + 'h ' + m + 'm';
+        return m + 'm';
+      }
+
+      function renderHud() {
+        btnHud.classList.toggle('is-active', hudEnabled);
+        if (!hudEnabled || !hudData.state) {
+          hudEl.classList.add('hidden');
+          hudProgressEl.classList.add('hidden');
+          return;
+        }
+        var st = String(hudData.state).toLowerCase();
+        var parts = [];
+        var stClass = st === 'printing' ? 'printing' : st === 'paused' ? 'paused' : st === 'error' ? 'error' : st === 'complete' ? 'complete' : '';
+        var pct = Math.max(0, Math.min(100, Math.round((Number(hudData.progress) || 0) * 100)));
+        var stText = st === 'printing' ? 'Printing ' + pct + '%' : st;
+        parts.push('<span class="hud-state ' + stClass + '">' + stText + '</span>');
+
+        if (hudData.nozzle != null) {
+          var nt = hudData.nozzleTarget > 0 ? '/' + Math.round(hudData.nozzleTarget) : '';
+          parts.push('<span class="hud-pill">N ' + Math.round(hudData.nozzle) + nt + '&deg;C</span>');
+        }
+        if (hudData.bed != null) {
+          var bt = hudData.bedTarget > 0 ? '/' + Math.round(hudData.bedTarget) : '';
+          parts.push('<span class="hud-pill">B ' + Math.round(hudData.bed) + bt + '&deg;C</span>');
+        }
+        if (hudData.chamber != null) {
+          var ct = hudData.chamberTarget > 0 ? '/' + Math.round(hudData.chamberTarget) : '';
+          parts.push('<span class="hud-pill">C ' + Math.round(hudData.chamber) + ct + '&deg;C</span>');
+        }
+        if ((st === 'printing' || st === 'paused') && hudData.layer != null && hudData.totalLayers) {
+          parts.push('<span class="hud-pill">L ' + hudData.layer + '/' + hudData.totalLayers + '</span>');
+        }
+        if (st === 'printing' && hudData.progress > 0.01 && hudData.printDuration > 10) {
+          var etaSec = (hudData.printDuration / hudData.progress) - hudData.printDuration;
+          if (etaSec > 0 && etaSec < 86400 * 7) {
+            parts.push('<span class="hud-pill">ETA ' + fmtDuration(etaSec) + '</span>');
+          }
+        }
+
+        hudEl.innerHTML = parts.join('<span class="hud-sep">&middot;</span>');
+        hudEl.classList.remove('hidden');
+
+        if (st === 'printing' || st === 'paused') {
+          hudProgressEl.classList.remove('hidden');
+          hudProgressFillEl.style.width = pct + '%';
+        } else {
+          hudProgressEl.classList.add('hidden');
+        }
+      }
+
+      function detectChamberObj() {
+        return fetch('/printer/objects/list', { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) {
+            var objs = (d && d.result && Array.isArray(d.result.objects)) ? d.result.objects : [];
+            var prefs = ['heater_generic chamber_heater', 'heater_generic chamber', 'temperature_sensor chamber_temp', 'temperature_sensor chamber'];
+            for (var i = 0; i < prefs.length; i++) {
+              if (objs.indexOf(prefs[i]) !== -1) {
+                chamberObjName = prefs[i];
+                return;
+              }
+            }
+            for (var j = 0; j < objs.length; j++) {
+              if (/chamber/i.test(objs[j]) && /^(heater_generic|temperature_sensor|temperature_fan)\s/.test(objs[j])) {
+                chamberObjName = objs[j];
+                return;
+              }
+            }
+          })
+          .catch(function () {});
+      }
+
+      function pollHud() {
+        if (!hudEnabled || document.hidden) return;
+        var q = 'extruder&heater_bed&print_stats&display_status&virtual_sdcard';
+        if (chamberObjName) q += '&' + encodeURIComponent(chamberObjName);
+        fetch('/printer/objects/query?' + q, { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            var st = data && data.result && data.result.status;
+            if (!st) return;
+            if (st.print_stats) {
+              hudData.state = st.print_stats.state || 'standby';
+              hudData.printDuration = st.print_stats.print_duration || 0;
+              if (st.print_stats.info) {
+                hudData.layer = st.print_stats.info.current_layer != null ? st.print_stats.info.current_layer : null;
+                hudData.totalLayers = st.print_stats.info.total_layer || null;
+              }
+            }
+            if (st.extruder) {
+              hudData.nozzle = st.extruder.temperature;
+              hudData.nozzleTarget = st.extruder.target;
+            }
+            if (st.heater_bed) {
+              hudData.bed = st.heater_bed.temperature;
+              hudData.bedTarget = st.heater_bed.target;
+            }
+            if (chamberObjName && st[chamberObjName]) {
+              hudData.chamber = st[chamberObjName].temperature;
+              hudData.chamberTarget = st[chamberObjName].target || 0;
+            }
+            var prog = (st.display_status && st.display_status.progress) || (st.virtual_sdcard && st.virtual_sdcard.progress) || 0;
+            hudData.progress = prog;
+            renderHud();
+          })
+          .catch(function () {});
+      }
+
+      function startHudPolling() {
+        stopHudPolling();
+        if (!hudEnabled || document.hidden) return;
+        pollHud();
+        hudPollTimer = setInterval(pollHud, 3000);
+      }
+
+      function stopHudPolling() {
+        if (hudPollTimer) { clearInterval(hudPollTimer); hudPollTimer = null; }
+      }
+
+      // =========================================================================
+      // Event Listeners
+      // =========================================================================
       videoEl.addEventListener('playing', function () {
         hasFrame = true;
         retryDelayMs = 2000;
@@ -362,6 +737,95 @@
         hasFrame = true;
         retryDelayMs = 2000;
         setOverlay('live');
+      });
+
+      if (document.pictureInPictureEnabled && typeof videoEl.requestPictureInPicture === 'function') {
+        btnPip.style.display = 'inline-flex';
+        btnPip.addEventListener('click', function () {
+          if (document.pictureInPictureElement) {
+            document.exitPictureInPicture().catch(function () {});
+          } else {
+            videoEl.requestPictureInPicture().catch(function () {});
+          }
+        });
+      }
+
+      btnLight.addEventListener('click', function () {
+        connectLightWs(true);
+      });
+
+      btnHud.addEventListener('click', function () {
+        hudEnabled = !hudEnabled;
+        writePref('k2_cam_hud', hudEnabled);
+        renderHud();
+        if (hudEnabled) startHudPolling();
+        else stopHudPolling();
+      });
+
+      btnZoom.addEventListener('click', function () {
+        var steps = [1, 1.5, 2, 3];
+        var next = steps[0];
+        for (var i = 0; i < steps.length; i++) {
+          if (steps[i] > zoomScale + 0.05) { next = steps[i]; break; }
+        }
+        zoomScale = next;
+        applyTransform();
+      });
+
+      stageEl.addEventListener('wheel', function (ev) {
+        if (ev.target && ev.target.closest('.controls')) return;
+        ev.preventDefault();
+        var delta = ev.deltaY < 0 ? 0.25 : -0.25;
+        zoomScale = Math.max(1, Math.min(4, zoomScale + delta));
+        applyTransform();
+      }, { passive: false });
+
+      stageEl.addEventListener('pointerdown', function (ev) {
+        if (zoomScale <= 1 || (ev.target && ev.target.closest('.controls, .overlay'))) return;
+        dragging = true;
+        dragStartX = ev.clientX;
+        dragStartY = ev.clientY;
+        dragOrigX = panX;
+        dragOrigY = panY;
+        stageEl.classList.add('dragging');
+        if (stageEl.setPointerCapture) {
+          try { stageEl.setPointerCapture(ev.pointerId); } catch (_) {}
+        }
+      });
+
+      stageEl.addEventListener('pointermove', function (ev) {
+        if (!dragging) return;
+        panX = dragOrigX + (ev.clientX - dragStartX);
+        panY = dragOrigY + (ev.clientY - dragStartY);
+        applyTransform();
+      });
+
+      function endDrag() {
+        if (!dragging) return;
+        dragging = false;
+        stageEl.classList.remove('dragging');
+      }
+      stageEl.addEventListener('pointerup', endDrag);
+      stageEl.addEventListener('pointercancel', endDrag);
+
+      function toggleFullscreen() {
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(function () {});
+        } else if (stageEl.requestFullscreen) {
+          stageEl.requestFullscreen().catch(function () {});
+        }
+      }
+      btnFull.addEventListener('click', toggleFullscreen);
+      videoEl.addEventListener('dblclick', function () {
+        if (zoomScale > 1) {
+          zoomScale = 1;
+          applyTransform();
+        } else {
+          toggleFullscreen();
+        }
+      });
+      document.addEventListener('fullscreenchange', function () {
+        btnFull.textContent = document.fullscreenElement ? 'Exit' : 'Full';
       });
 
       btnPause.addEventListener('click', function () {
@@ -405,30 +869,41 @@
         a.click();
       });
 
-      // Release WebRTC peer when tab is hidden so Creality Print always has clean access
+      // Release WebRTC peer & WS when tab is hidden so Creality Print always has clean access
       document.addEventListener('visibilitychange', function () {
         if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
         if (document.hidden) {
+          stopHudPolling();
           hideTimer = setTimeout(function () {
             if (document.hidden && !userPaused) {
               hiddenPaused = true;
               closePeer();
+              closeLightWs();
             }
           }, 2000);
-        } else if (hiddenPaused) {
-          hiddenPaused = false;
-          if (!userPaused) {
-            retryDelayMs = 2000;
-            startStream();
+        } else {
+          if (hudEnabled) startHudPolling();
+          connectLightWs(false);
+          if (hiddenPaused) {
+            hiddenPaused = false;
+            if (!userPaused) {
+              retryDelayMs = 2000;
+              startStream();
+            }
           }
         }
       });
 
-      window.addEventListener('pagehide', closePeer);
-      window.addEventListener('beforeunload', closePeer);
+      window.addEventListener('pagehide', function () { closePeer(); closeLightWs(); stopHudPolling(); });
+      window.addEventListener('beforeunload', function () { closePeer(); closeLightWs(); stopHudPolling(); });
 
+      renderHud();
+      detectChamberObj().then(function () {
+        if (!document.hidden && hudEnabled) startHudPolling();
+      });
       if (!document.hidden) {
         startStream();
+        connectLightWs(false);
       } else {
         hiddenPaused = true;
       }
