@@ -29,7 +29,8 @@
     }
     .stage.zoomed { cursor: grab; }
     .stage.dragging { cursor: grabbing; }
-    video {
+    video,
+    img.nozzle-img {
       width: 100%;
       height: 100%;
       display: block;
@@ -38,6 +39,27 @@
       transform-origin: center center;
       will-change: transform;
     }
+    video.hidden,
+    img.nozzle-img.hidden {
+      display: none;
+    }
+    .mode-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 3px 8px;
+      border-radius: 4px;
+      background: rgba(33, 150, 243, 0.28);
+      border: 1px solid rgba(33, 150, 243, 0.72);
+      color: #e3f2fd;
+      font-size: 11px;
+      font-weight: 600;
+      z-index: 7;
+      display: none;
+      pointer-events: none;
+    }
+    .stage.nozzle-mode .mode-badge { display: block; }
+    .stage.nozzle-mode.zoomed .zoom-badge { top: 34px; }
     .overlay {
       position: absolute;
       inset: 0;
@@ -215,6 +237,8 @@
 <body>
   <div id="stage" class="stage">
     <video id="video" autoplay playsinline muted></video>
+    <img id="nozzleImg" class="nozzle-img hidden" alt="K2 Nozzle Camera" draggable="false" />
+    <div id="modeBadge" class="mode-badge">Nozzle Cam</div>
     <div id="zoomBadge" class="zoom-badge">1.0x</div>
     <div id="overlay" class="overlay">
       <div class="spinner"></div>
@@ -223,6 +247,8 @@
       <button id="overlayBtn" class="action-btn" style="display:none;" type="button">Reconnect</button>
     </div>
     <div class="controls">
+      <button id="btnMode" class="ctrl-btn" type="button" title="Switch between Chamber Camera and Nozzle Camera">&#127909; Nozzle</button>
+      <button id="btnNozzleRate" class="ctrl-btn" type="button" title="Toggle live refresh (~1 fps) or single snapshot mode" style="display:none;">Live</button>
       <button id="btnLight" class="ctrl-btn" type="button" title="Toggle Chamber Light">&#128161; Light</button>
       <button id="btnHud" class="ctrl-btn" type="button" title="Toggle Telemetry HUD">HUD</button>
       <button id="btnZoom" class="ctrl-btn" type="button" title="Cycle digital zoom (or scroll wheel on video)">1x</button>
@@ -248,11 +274,15 @@
 
       var stageEl = document.getElementById('stage');
       var videoEl = document.getElementById('video');
+      var nozzleImgEl = document.getElementById('nozzleImg');
+      var modeBadgeEl = document.getElementById('modeBadge');
       var zoomBadgeEl = document.getElementById('zoomBadge');
       var overlayEl = document.getElementById('overlay');
       var statusTextEl = document.getElementById('statusText');
       var statusSubEl = document.getElementById('statusSub');
       var overlayBtn = document.getElementById('overlayBtn');
+      var btnMode = document.getElementById('btnMode');
+      var btnNozzleRate = document.getElementById('btnNozzleRate');
       var btnLight = document.getElementById('btnLight');
       var btnHud = document.getElementById('btnHud');
       var btnZoom = document.getElementById('btnZoom');
@@ -264,6 +294,18 @@
       var hudEl = document.getElementById('hud');
       var hudProgressEl = document.getElementById('hudProgress');
       var hudProgressFillEl = document.getElementById('hudProgressFill');
+
+      // Camera mode: 'chamber' (WebRTC) or 'nozzle' (k2_extras ai_capture)
+      var camMode = params.get('mode') === 'nozzle' ? 'nozzle' : 'chamber';
+      var nozzleLive = readPref('k2_nozzle_live', true);
+      var nozzleToken = 0;
+      var nozzlePollTimer = null;
+      var nozzleAbort = null;
+      var nozzleHasFrame = false;
+      var nozzleFrameCount = 0;
+      var nozzleLastMs = 0;
+      var nozzleFps = 0;
+      var NOZZLE_LIVE_DELAY_MS = 550; // ~1 fps (550ms delay + ~470ms capture)
 
       var pc = null;
       var connectToken = 0;
@@ -330,9 +372,11 @@
           panX = Math.max(-maxX, Math.min(maxX, panX));
           panY = Math.max(-maxY, Math.min(maxY, panY));
         }
-        videoEl.style.transform = zoomScale > 1
+        var transformCss = zoomScale > 1
           ? 'translate(' + panX.toFixed(1) + 'px, ' + panY.toFixed(1) + 'px) scale(' + zoomScale.toFixed(2) + ')'
           : '';
+        videoEl.style.transform = transformCss;
+        nozzleImgEl.style.transform = transformCss;
         stageEl.classList.toggle('zoomed', zoomScale > 1);
         zoomBadgeEl.textContent = zoomScale.toFixed(1) + 'x (drag to pan)';
         btnZoom.textContent = zoomScale > 1 ? zoomScale.toFixed(1) + 'x' : '1x';
@@ -529,6 +573,228 @@
             if (myToken !== connectToken) return;
             scheduleReconnect(err && err.message ? err.message : 'Offer creation failed');
           });
+      }
+
+      // =========================================================================
+      // Nozzle Camera (via k2_extras Moonraker component, auto power-on/off)
+      // =========================================================================
+      var pipSupported = !!(document.pictureInPictureEnabled && typeof videoEl.requestPictureInPicture === 'function');
+
+      function updateModeUi() {
+        var isNozzle = camMode === 'nozzle';
+        stageEl.classList.toggle('nozzle-mode', isNozzle);
+        videoEl.classList.toggle('hidden', isNozzle);
+        nozzleImgEl.classList.toggle('hidden', !isNozzle);
+        btnMode.classList.toggle('is-active', isNozzle);
+        btnMode.innerHTML = isNozzle ? '&#127909; Chamber' : '&#128269; Nozzle';
+        btnMode.title = isNozzle
+          ? 'Switch back to Chamber Camera (powers off nozzle cam)'
+          : 'Switch to Nozzle Camera (auto powers on nozzle cam & LED)';
+        btnNozzleRate.style.display = isNozzle ? 'inline-flex' : 'none';
+        btnNozzleRate.classList.toggle('is-active', nozzleLive);
+        btnNozzleRate.textContent = nozzleLive ? 'Live ~1fps' : 'Single';
+        btnReload.textContent = isNozzle && !nozzleLive ? 'Grab' : 'Reconnect';
+        btnReload.title = isNozzle
+          ? (nozzleLive ? 'Restart nozzle camera stream' : 'Grab fresh nozzle camera frame')
+          : 'Reconnect camera stream';
+        btnPause.title = isNozzle
+          ? 'Pause nozzle camera (powers off nozzle cam & LED)'
+          : 'Pause stream (releases camera slot for Creality Print)';
+        if (pipSupported) {
+          btnPip.style.display = isNozzle ? 'none' : 'inline-flex';
+        }
+        updateNozzleBadge();
+      }
+
+      function updateNozzleBadge() {
+        if (camMode !== 'nozzle') return;
+        if (!nozzleHasFrame) {
+          modeBadgeEl.textContent = 'Nozzle Cam';
+          return;
+        }
+        if (nozzleLive) {
+          var fpsTxt = nozzleFps > 0 ? nozzleFps.toFixed(1) + ' fps' : '~1 fps';
+          modeBadgeEl.textContent = 'Nozzle Cam · ' + fpsTxt;
+        } else {
+          modeBadgeEl.textContent = 'Nozzle Cam · Still';
+        }
+      }
+
+      function clearNozzleTimers() {
+        if (nozzlePollTimer) { clearTimeout(nozzlePollTimer); nozzlePollTimer = null; }
+        if (nozzleAbort) {
+          try { nozzleAbort.abort(); } catch (_) {}
+          nozzleAbort = null;
+        }
+      }
+
+      function powerOffNozzleCam(useBeacon) {
+        var url = '/server/k2/nozzle-cam/power?state=off&only_if_managed=1';
+        if (useBeacon && typeof navigator.sendBeacon === 'function') {
+          try {
+            navigator.sendBeacon(url);
+            return;
+          } catch (_) {}
+        }
+        try {
+          fetch(url, { method: 'POST', keepalive: true }).catch(function () {});
+        } catch (_) {}
+      }
+
+      function stopNozzleStream(powerOff, useBeacon) {
+        nozzleToken++;
+        clearNozzleTimers();
+        if (powerOff) {
+          powerOffNozzleCam(!!useBeacon);
+        }
+      }
+
+      function fetchNozzleFrame(myToken, isSingleShot) {
+        if (myToken !== nozzleToken || camMode !== 'nozzle' || userPaused || document.hidden) return;
+        clearNozzleTimers();
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        nozzleAbort = ctrl;
+        var fetchTimer = ctrl ? setTimeout(function () { ctrl.abort(); }, 10000) : null;
+
+        fetch('/server/k2/nozzle-cam/snapshot', {
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        })
+          .then(function (resp) {
+            if (fetchTimer) clearTimeout(fetchTimer);
+            if (!resp.ok) {
+              return resp.json().catch(function () { return null; }).then(function (j) {
+                var msg = (j && j.error && j.error.message) ? j.error.message : ('HTTP ' + resp.status);
+                var err = new Error(msg);
+                err.status = resp.status;
+                throw err;
+              });
+            }
+            return resp.json();
+          })
+          .then(function (data) {
+            if (myToken !== nozzleToken || camMode !== 'nozzle') return;
+            var res = (data && data.result) ? data.result : data;
+            if (!res || !res.image) throw new Error('Empty nozzle frame');
+            var now = Date.now();
+            if (nozzleLastMs > 0) {
+              var dt = (now - nozzleLastMs) / 1000;
+              if (dt > 0.1 && dt < 15) {
+                nozzleFps = nozzleFps > 0 ? (nozzleFps * 0.6 + (1 / dt) * 0.4) : (1 / dt);
+              }
+            }
+            nozzleLastMs = now;
+            nozzleFrameCount++;
+            nozzleHasFrame = true;
+            nozzleImgEl.src = res.image;
+            setOverlay('live');
+            updateNozzleBadge();
+            if (nozzleLive && !isSingleShot && !userPaused && !document.hidden) {
+              nozzlePollTimer = setTimeout(function () {
+                fetchNozzleFrame(myToken, false);
+              }, NOZZLE_LIVE_DELAY_MS);
+            }
+          })
+          .catch(function (err) {
+            if (fetchTimer) clearTimeout(fetchTimer);
+            if (myToken !== nozzleToken || camMode !== 'nozzle') return;
+            if (err && err.name === 'AbortError') return;
+            if (err && err.status === 404) {
+              setOverlay('error', 'Nozzle camera backend not available', 'Install/update k2_extras.py to enable Nozzle Cam.', 'Back to Chamber');
+              return;
+            }
+            if (err && err.status === 409) {
+              // Camera was powered off externally; retry power-on once if in live mode
+              startNozzleStream();
+              return;
+            }
+            if (!nozzleHasFrame) {
+              setOverlay('error', 'Nozzle capture failed', (err && err.message) || 'Unknown error', 'Retry');
+            }
+            if (nozzleLive && !isSingleShot && !userPaused && !document.hidden) {
+              nozzlePollTimer = setTimeout(function () {
+                fetchNozzleFrame(myToken, false);
+              }, 2500);
+            }
+          });
+      }
+
+      function startNozzleStream() {
+        if (userPaused || document.hidden || camMode !== 'nozzle') return;
+        stopNozzleStream(false, false);
+        var myToken = nozzleToken;
+        nozzleLastMs = 0;
+        nozzleFps = 0;
+        setOverlay('connecting', 'Powering on K2 nozzle camera...', 'Waiting for USB camera & LED (~2-4s). Focus sweet spot is ~20 mm above bed.');
+
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        nozzleAbort = ctrl;
+        var fetchTimer = ctrl ? setTimeout(function () { ctrl.abort(); }, 12000) : null;
+
+        fetch('/server/k2/nozzle-cam/power?state=on', {
+          method: 'POST',
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        })
+          .then(function (resp) {
+            if (fetchTimer) clearTimeout(fetchTimer);
+            if (!resp.ok) {
+              return resp.json().catch(function () { return null; }).then(function (j) {
+                var msg = (j && j.error && j.error.message) ? j.error.message : ('HTTP ' + resp.status);
+                var err = new Error(msg);
+                err.status = resp.status;
+                throw err;
+              });
+            }
+            return resp.json();
+          })
+          .then(function (data) {
+            if (myToken !== nozzleToken || camMode !== 'nozzle') return;
+            var res = (data && data.result) ? data.result : data;
+            if (!res || !res.ready) {
+              throw new Error('Nozzle camera did not come ready in time');
+            }
+            setOverlay('connecting', 'Grabbing nozzle frame...', '');
+            fetchNozzleFrame(myToken, !nozzleLive);
+          })
+          .catch(function (err) {
+            if (fetchTimer) clearTimeout(fetchTimer);
+            if (myToken !== nozzleToken || camMode !== 'nozzle') return;
+            if (err && err.name === 'AbortError') return;
+            if (err && err.status === 404) {
+              setOverlay('error', 'Nozzle camera backend not installed', 'Re-run install.sh to update k2_extras.py on your K2 Plus.', 'Back to Chamber');
+            } else {
+              setOverlay('error', 'Nozzle camera unavailable', (err && err.message) || 'Could not power on nozzle camera', 'Retry');
+            }
+          });
+      }
+
+      function switchCameraMode(nextMode) {
+        if (nextMode === camMode) return;
+        zoomScale = 1;
+        panX = 0;
+        panY = 0;
+        applyTransform();
+        userPaused = false;
+        btnPause.textContent = 'Pause';
+        if (nextMode === 'nozzle') {
+          closePeer();
+          if (document.pictureInPictureElement) {
+            document.exitPictureInPicture().catch(function () {});
+          }
+          camMode = 'nozzle';
+          nozzleHasFrame = false;
+          updateModeUi();
+          if (!document.hidden) startNozzleStream();
+        } else {
+          stopNozzleStream(true, false);
+          camMode = 'chamber';
+          nozzleHasFrame = false;
+          nozzleImgEl.removeAttribute('src');
+          updateModeUi();
+          retryDelayMs = 2000;
+          if (!document.hidden) startStream();
+        }
       }
 
       // =========================================================================
@@ -739,9 +1005,10 @@
         setOverlay('live');
       });
 
-      if (document.pictureInPictureEnabled && typeof videoEl.requestPictureInPicture === 'function') {
-        btnPip.style.display = 'inline-flex';
+      if (pipSupported) {
+        btnPip.style.display = camMode === 'nozzle' ? 'none' : 'inline-flex';
         btnPip.addEventListener('click', function () {
+          if (camMode !== 'chamber') return;
           if (document.pictureInPictureElement) {
             document.exitPictureInPicture().catch(function () {});
           } else {
@@ -749,6 +1016,23 @@
           }
         });
       }
+
+      btnMode.addEventListener('click', function () {
+        switchCameraMode(camMode === 'nozzle' ? 'chamber' : 'nozzle');
+      });
+
+      btnNozzleRate.addEventListener('click', function () {
+        nozzleLive = !nozzleLive;
+        writePref('k2_nozzle_live', nozzleLive);
+        updateModeUi();
+        if (camMode === 'nozzle' && !userPaused && !document.hidden) {
+          if (nozzleLive) {
+            fetchNozzleFrame(nozzleToken, false);
+          } else {
+            clearNozzleTimers();
+          }
+        }
+      });
 
       btnLight.addEventListener('click', function () {
         connectLightWs(true);
@@ -816,14 +1100,16 @@
         }
       }
       btnFull.addEventListener('click', toggleFullscreen);
-      videoEl.addEventListener('dblclick', function () {
+      function handleMediaDblClick() {
         if (zoomScale > 1) {
           zoomScale = 1;
           applyTransform();
         } else {
           toggleFullscreen();
         }
-      });
+      }
+      videoEl.addEventListener('dblclick', handleMediaDblClick);
+      nozzleImgEl.addEventListener('dblclick', handleMediaDblClick);
       document.addEventListener('fullscreenchange', function () {
         btnFull.textContent = document.fullscreenElement ? 'Exit' : 'Full';
       });
@@ -831,31 +1117,66 @@
       btnPause.addEventListener('click', function () {
         userPaused = !userPaused;
         if (userPaused) {
-          closePeer();
-          btnPause.textContent = 'Resume';
-          setOverlay('paused', 'Camera paused', 'Camera slot released for Creality Print.', 'Resume');
+          if (camMode === 'nozzle') {
+            stopNozzleStream(true, false);
+            btnPause.textContent = 'Resume';
+            setOverlay('paused', 'Nozzle camera paused', 'Nozzle camera & LED powered off.', 'Resume');
+          } else {
+            closePeer();
+            btnPause.textContent = 'Resume';
+            setOverlay('paused', 'Camera paused', 'Camera slot released for Creality Print.', 'Resume');
+          }
         } else {
           btnPause.textContent = 'Pause';
-          retryDelayMs = 2000;
-          startStream();
+          if (camMode === 'nozzle') {
+            startNozzleStream();
+          } else {
+            retryDelayMs = 2000;
+            startStream();
+          }
         }
       });
 
       btnReload.addEventListener('click', function () {
         userPaused = false;
         btnPause.textContent = 'Pause';
-        retryDelayMs = 2000;
-        startStream();
+        if (camMode === 'nozzle') {
+          if (!nozzleLive && nozzleHasFrame) {
+            fetchNozzleFrame(nozzleToken, true);
+          } else {
+            startNozzleStream();
+          }
+        } else {
+          retryDelayMs = 2000;
+          startStream();
+        }
       });
 
       overlayBtn.addEventListener('click', function () {
+        if (overlayBtn.textContent === 'Back to Chamber') {
+          switchCameraMode('chamber');
+          return;
+        }
         userPaused = false;
         btnPause.textContent = 'Pause';
-        retryDelayMs = 2000;
-        startStream();
+        if (camMode === 'nozzle') {
+          startNozzleStream();
+        } else {
+          retryDelayMs = 2000;
+          startStream();
+        }
       });
 
       btnSnap.addEventListener('click', function () {
+        var stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        if (camMode === 'nozzle') {
+          if (!nozzleHasFrame || !nozzleImgEl.src) return;
+          var aN = document.createElement('a');
+          aN.download = 'k2-nozzle-' + stamp + '.jpg';
+          aN.href = nozzleImgEl.src;
+          aN.click();
+          return;
+        }
         if (!videoEl.videoWidth || !videoEl.videoHeight) return;
         var canvas = document.createElement('canvas');
         canvas.width = videoEl.videoWidth;
@@ -863,13 +1184,12 @@
         var ctx = canvas.getContext('2d');
         ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
         var a = document.createElement('a');
-        var stamp = new Date().toISOString().replace(/[:.]/g, '-');
         a.download = 'k2-camera-' + stamp + '.png';
         a.href = canvas.toDataURL('image/png');
         a.click();
       });
 
-      // Release WebRTC peer & WS when tab is hidden so Creality Print always has clean access
+      // Release WebRTC peer / Nozzle Cam & WS when tab is hidden so Creality services always have clean access
       document.addEventListener('visibilitychange', function () {
         if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
         if (document.hidden) {
@@ -877,7 +1197,11 @@
           hideTimer = setTimeout(function () {
             if (document.hidden && !userPaused) {
               hiddenPaused = true;
-              closePeer();
+              if (camMode === 'nozzle') {
+                stopNozzleStream(true, false);
+              } else {
+                closePeer();
+              }
               closeLightWs();
             }
           }, 2000);
@@ -886,22 +1210,34 @@
           if (hiddenPaused) {
             hiddenPaused = false;
             if (!userPaused) {
-              retryDelayMs = 2000;
-              startStream();
+              if (camMode === 'nozzle') {
+                startNozzleStream();
+              } else {
+                retryDelayMs = 2000;
+                startStream();
+              }
             }
           }
         }
       });
 
-      window.addEventListener('pagehide', function () { closePeer(); closeLightWs(); stopHudPolling(); });
-      window.addEventListener('beforeunload', function () { closePeer(); closeLightWs(); stopHudPolling(); });
+      function onPageLeave() {
+        if (camMode === 'nozzle') stopNozzleStream(true, true);
+        closePeer();
+        closeLightWs();
+        stopHudPolling();
+      }
+      window.addEventListener('pagehide', onPageLeave);
+      window.addEventListener('beforeunload', onPageLeave);
 
+      updateModeUi();
       renderHud();
       detectChamberObj().then(function () {
         if (!document.hidden && hudEnabled) startHudPolling();
       });
       if (!document.hidden) {
-        startStream();
+        if (camMode === 'nozzle') startNozzleStream();
+        else startStream();
       } else {
         hiddenPaused = true;
       }

@@ -1,10 +1,13 @@
 # K2 Plus Fluidd Extras — Standalone Moonraker Component
 #
 # Provides lightweight, on-demand endpoints for K2 Plus Fluidd enhancements:
-#   - GET    /server/k2/disk        -> Live /mnt/UDISK storage usage
-#   - GET    /server/k2/timelapses  -> List Creality K2 recorded timelapse videos
+#   - GET    /server/k2/disk                 -> Live /mnt/UDISK storage usage
+#   - GET    /server/k2/timelapses           -> List Creality K2 recorded timelapse videos
 #   - DELETE /server/k2/timelapses?filename=<name> -> Delete a timelapse video
 #   - POST   /server/k2/metascan?filename=<path>   -> Re-parse single G-code metadata
+#   - GET    /server/k2/nozzle-cam/status    -> Nozzle camera power/ready status
+#   - POST   /server/k2/nozzle-cam/power     -> Power on/off nozzle camera (with auto-off)
+#   - GET    /server/k2/nozzle-cam/snapshot  -> Capture 1600x1200 JPEG via ai_capture
 #
 # Completely standalone (does not patch stock Moonraker files), no startup
 # background loops or event hooks, and safe to remove.
@@ -12,6 +15,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import glob
 import inspect
 import logging
 import os
@@ -37,6 +42,20 @@ class K2Extras:
         self.public_url_prefix: str = config.get(
             "timelapse_url_prefix", "/timelapses"
         ).rstrip("/")
+        self.nozzle_capture_bin: str = config.get(
+            "nozzle_capture_bin", "/usr/bin/ai_capture"
+        )
+        self.nozzle_snapshot_dir: str = config.get(
+            "nozzle_snapshot_dir",
+            "/mnt/UDISK/ai_image/flowdetect_img",
+        )
+        self.nozzle_idle_timeout: float = float(
+            config.getfloat("nozzle_idle_timeout", 45.0, minval=10.0)
+        )
+        self._nozzle_lock = asyncio.Lock()
+        self._nozzle_managed: bool = False
+        self._nozzle_last_activity: float = 0.0
+        self._nozzle_watchdog_task: Optional[asyncio.Task] = None
 
         self.server.register_endpoint(
             "/server/k2/disk", ["GET"], self._handle_disk
@@ -46,6 +65,15 @@ class K2Extras:
         )
         self.server.register_endpoint(
             "/server/k2/metascan", ["POST"], self._handle_metascan
+        )
+        self.server.register_endpoint(
+            "/server/k2/nozzle-cam/status", ["GET"], self._handle_nozzle_status
+        )
+        self.server.register_endpoint(
+            "/server/k2/nozzle-cam/power", ["POST"], self._handle_nozzle_power
+        )
+        self.server.register_endpoint(
+            "/server/k2/nozzle-cam/snapshot", ["GET"], self._handle_nozzle_snapshot
         )
         logging.info(
             "k2_extras loaded (timelapse_dir=%s, disk_path=%s)",
@@ -287,6 +315,276 @@ class K2Extras:
         result = dict(meta)
         result.setdefault("filename", filename)
         return result
+
+    # ------------------------------------------------------------------
+    # Nozzle Camera (Creality K2 Plus USB sub-camera + ai_capture)
+    # ------------------------------------------------------------------
+    def _find_nozzle_device(self) -> Optional[str]:
+        matches = sorted(glob.glob("/dev/v4l/by-id/sub-video*"))
+        for path in matches:
+            if os.path.exists(path):
+                return path
+        return None
+
+    def _pid_file_alive(self, pid_path: str) -> bool:
+        try:
+            with open(pid_path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+            pid = int(raw)
+            return pid > 1 and os.path.isdir(f"/proc/{pid}")
+        except Exception:
+            return False
+
+    def _is_nozzle_service_alive(self, device: Optional[str]) -> bool:
+        # sub_ai_image.pid is written by cam_sub_app once V4L2 + shm are ready
+        if self._pid_file_alive("/var/run/sub_ai_image.pid"):
+            return True
+        if device:
+            base = os.path.basename(device)
+            if self._pid_file_alive(f"/var/run/{base}.pid"):
+                return True
+        return False
+
+    def _nozzle_status_dict(self) -> Dict[str, Any]:
+        dev = self._find_nozzle_device()
+        powered = dev is not None
+        ready = powered and self._is_nozzle_service_alive(dev)
+        if not powered and self._nozzle_managed:
+            self._nozzle_managed = False
+            self._cancel_nozzle_watchdog()
+        return {
+            "available": os.path.isfile(self.nozzle_capture_bin),
+            "device": dev,
+            "powered": powered,
+            "ready": ready,
+            "managed": self._nozzle_managed,
+            "idle_timeout": int(self.nozzle_idle_timeout),
+        }
+
+    def _cancel_nozzle_watchdog(self) -> None:
+        task = self._nozzle_watchdog_task
+        self._nozzle_watchdog_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _arm_nozzle_watchdog(self) -> None:
+        self._nozzle_last_activity = time.monotonic()
+        if self._nozzle_watchdog_task is None or self._nozzle_watchdog_task.done():
+            self._nozzle_watchdog_task = asyncio.create_task(
+                self._nozzle_idle_watchdog()
+            )
+
+    async def _run_klipper_gcode(self, script: str) -> None:
+        try:
+            klippy_apis = self.server.lookup_component("klippy_apis")
+        except Exception as err:
+            raise self.server.error(f"klippy_apis unavailable: {err}", 503)
+        try:
+            await asyncio.wait_for(klippy_apis.run_gcode(script), timeout=10.0)
+        except asyncio.TimeoutError:
+            raise self.server.error(f"G-code '{script}' timed out", 504)
+        except Exception as err:
+            raise self.server.error(f"G-code '{script}' failed: {err}", 500)
+
+    async def _nozzle_idle_watchdog(self) -> None:
+        try:
+            while self._nozzle_managed:
+                elapsed = time.monotonic() - self._nozzle_last_activity
+                remaining = self.nozzle_idle_timeout - elapsed
+                if remaining > 0.25:
+                    await asyncio.sleep(min(remaining, 5.0))
+                    continue
+                async with self._nozzle_lock:
+                    if not self._nozzle_managed:
+                        break
+                    if time.monotonic() - self._nozzle_last_activity < self.nozzle_idle_timeout:
+                        continue
+                    self._nozzle_managed = False
+                    if self._find_nozzle_device() is not None:
+                        logging.info(
+                            "k2_extras: nozzle camera idle timeout reached; powering off"
+                        )
+                        try:
+                            await self._run_klipper_gcode("load_ai_nozzle_cam_power_off")
+                        except Exception as err:
+                            logging.warning(
+                                "k2_extras: nozzle idle power-off failed: %s", err
+                            )
+                break
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self._nozzle_watchdog_task is asyncio.current_task():
+                self._nozzle_watchdog_task = None
+
+    async def _ensure_nozzle_powered_on(self) -> Dict[str, Any]:
+        dev = self._find_nozzle_device()
+        if dev is None:
+            await self._run_klipper_gcode("load_ai_nozzle_cam_power_on")
+            self._nozzle_managed = True
+            self._arm_nozzle_watchdog()
+        elif self._nozzle_managed:
+            self._arm_nozzle_watchdog()
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            dev_now = self._find_nozzle_device()
+            if dev_now is not None and self._pid_file_alive("/var/run/sub_ai_image.pid"):
+                return self._nozzle_status_dict()
+            await asyncio.sleep(0.25)
+
+        return self._nozzle_status_dict()
+
+    async def _power_off_nozzle(self, only_if_managed: bool = False) -> Dict[str, Any]:
+        if only_if_managed and not self._nozzle_managed:
+            return self._nozzle_status_dict()
+        self._nozzle_managed = False
+        self._cancel_nozzle_watchdog()
+        if self._find_nozzle_device() is not None:
+            await self._run_klipper_gcode("load_ai_nozzle_cam_power_off")
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                if self._find_nozzle_device() is None:
+                    break
+                await asyncio.sleep(0.2)
+        return self._nozzle_status_dict()
+
+    async def _handle_nozzle_status(self, web_request: WebRequest) -> Dict[str, Any]:
+        return self._nozzle_status_dict()
+
+    async def _handle_nozzle_power(self, web_request: WebRequest) -> Dict[str, Any]:
+        raw_state = web_request.get_str("state", "").strip().lower()
+        only_if_managed = web_request.get_str("only_if_managed", "0").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if raw_state not in ("on", "off"):
+            raise self.server.error("Parameter 'state' must be 'on' or 'off'", 400)
+        async with self._nozzle_lock:
+            if raw_state == "on":
+                return await self._ensure_nozzle_powered_on()
+            return await self._power_off_nozzle(only_if_managed=only_if_managed)
+
+    async def _handle_nozzle_snapshot(self, web_request: WebRequest) -> Dict[str, Any]:
+        if not os.path.isfile(self.nozzle_capture_bin):
+            raise self.server.error("Nozzle capture tool (/usr/bin/ai_capture) not found", 404)
+
+        auto_power = web_request.get_str("auto_power", "0").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+
+        async with self._nozzle_lock:
+            status = self._nozzle_status_dict()
+            if not status["ready"]:
+                if auto_power:
+                    status = await self._ensure_nozzle_powered_on()
+                if not status["ready"]:
+                    raise self.server.error(
+                        "Nozzle camera is powered off or still initializing", 409
+                    )
+
+            if self._nozzle_managed:
+                self._arm_nozzle_watchdog()
+
+            before_files: Dict[str, float] = {}
+            if os.path.isdir(self.nozzle_snapshot_dir):
+                try:
+                    for name in os.listdir(self.nozzle_snapshot_dir):
+                        if name.lower().endswith(".jpg"):
+                            p = os.path.join(self.nozzle_snapshot_dir, name)
+                            try:
+                                before_files[name] = os.stat(p).st_mtime
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+
+            timed_out = False
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    self.nozzle_capture_bin,
+                    "1",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    await asyncio.wait_for(proc.communicate(), timeout=6.0)
+                except asyncio.TimeoutError:
+                    timed_out = True
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            except Exception as err:
+                raise self.server.error(f"Failed to run ai_capture: {err}", 500)
+
+            if timed_out:
+                raise self.server.error("Nozzle camera capture timed out", 504)
+
+            target_path: Optional[str] = None
+            target_mtime: float = -1.0
+            is_new_file = False
+            if os.path.isdir(self.nozzle_snapshot_dir):
+                try:
+                    for name in os.listdir(self.nozzle_snapshot_dir):
+                        if not name.lower().endswith(".jpg"):
+                            continue
+                        p = os.path.join(self.nozzle_snapshot_dir, name)
+                        try:
+                            mt = os.stat(p).st_mtime
+                        except OSError:
+                            continue
+                        prev_mt = before_files.get(name)
+                        if prev_mt is None or mt > prev_mt:
+                            if not is_new_file or mt >= target_mtime:
+                                target_path = p
+                                target_mtime = mt
+                                is_new_file = True
+                        elif not is_new_file and mt >= target_mtime:
+                            target_path = p
+                            target_mtime = mt
+                except OSError:
+                    pass
+
+            if not target_path or not os.path.isfile(target_path):
+                raise self.server.error("Nozzle camera snapshot not produced", 502)
+
+            try:
+                st = os.stat(target_path)
+                with open(target_path, "rb") as f:
+                    jpg_bytes = f.read()
+            except OSError as err:
+                raise self.server.error(f"Failed to read nozzle snapshot: {err}", 500)
+            finally:
+                if is_new_file:
+                    try:
+                        os.remove(target_path)
+                    except OSError:
+                        pass
+
+            if len(jpg_bytes) < 64 or not jpg_bytes.startswith(b"\xff\xd8"):
+                raise self.server.error("Invalid JPEG returned by nozzle camera", 502)
+
+            b64 = base64.b64encode(jpg_bytes).decode("ascii")
+            return {
+                "image": f"data:image/jpeg;base64,{b64}",
+                "size": len(jpg_bytes),
+                "timestamp": float(st.st_mtime),
+                "device": status["device"],
+                "managed": self._nozzle_managed,
+            }
+
+    async def close(self) -> None:
+        self._cancel_nozzle_watchdog()
+        if self._nozzle_managed:
+            self._nozzle_managed = False
+            try:
+                await self._run_klipper_gcode("load_ai_nozzle_cam_power_off")
+            except Exception:
+                pass
 
 
 def load_component(config: ConfigHelper) -> K2Extras:
