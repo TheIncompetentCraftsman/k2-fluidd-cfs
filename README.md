@@ -62,7 +62,7 @@ This restores your original `/usr/share/fluidd/index.html`, `/usr/share/moonrake
   - **Custom Presets** saved to Moonraker's built-in database (`k2_fluidd_cfs` namespace) so they sync across devices, grouped above the K2 Filament Database.
   - **Copy From Slot** and **Clear Slot** one-click actions.
   - **Manual Spool Weight Estimator**: Enter remaining grams for non-RFID spools and automatically deduct filament usage as prints run.
-- **Print with CFS Slot Mapping**: Browse Moonraker G-codes, auto-match slicer tool materials/colors (`T0`–`Tn`) to physical CFS slots (with material mismatch warnings), toggle Auto Bed Mesh, and start printing straight from Fluidd.
+- **Print with CFS**: Browse Moonraker G-codes, automatically filter out unused slicer project presets to show only the filament(s) actually used by the print, visually pick from your live **CFS Filament System** slots (`CFS #1 (T1)`–`T4` with `Loaded` badges) or **External Spool Holder** (with material mismatch warnings), toggle Auto Bed Mesh, and start printing straight from Fluidd.
 - **Safe Filament Controls**: Active-slot Load/Unload (correctly targets the active `boxId` and `slotIdx` across chained CFS units `T1`–`T4`), Scan RFID, and Clear Error.
 
 ### 2. K2 Controls & Tools Card

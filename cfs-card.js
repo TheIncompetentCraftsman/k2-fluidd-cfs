@@ -316,6 +316,7 @@
   function parseColorHex(raw) {
     if (isNoneVal(raw)) return null;
     let s = String(raw).trim().replace(/^#/, '');
+    if (s.length === 8 && /^[0-9a-fA-F]{8}$/.test(s)) s = s.slice(0, 6);
     if (s.length === 7 && /^[0-9a-fA-F]{7}$/.test(s)) s = s.slice(1);
     if (/^[0-9a-fA-F]{6}$/.test(s)) return '#' + s.toLowerCase();
     return null;
@@ -1922,8 +1923,225 @@
   }
 
   // =========================================================================
-  // CFS Print Launcher (G-code File Picker + Tool-to-Slot Mapping)
+  // CFS Print Launcher (G-code File Picker + Visual CFS Spool Selector)
   // =========================================================================
+  function toolIndexToVirtualSlot(idx) {
+    const n = Math.max(0, Math.floor(Number(idx) || 0));
+    const unitNum = Math.floor(n / 4) + 1;
+    const letter = SLOT_LETTERS[n % 4] || 'A';
+    return 'T' + unitNum + letter;
+  }
+
+  function parseNumericList(str) {
+    if (!str) return [];
+    return String(str)
+      .split(/[;,]+/)
+      .map(function (part) {
+        const m = /-?\d+(?:\.\d+)?/.exec(part.trim());
+        return m ? parseFloat(m[0]) : NaN;
+      });
+  }
+
+  function parseToolIndexList(raw) {
+    const arr = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[;,\s]+/) : [];
+    const out = [];
+    for (let i = 0; i < arr.length; i++) {
+      const m = /^T?(\d+)$/i.exec(String(arr[i] == null ? '' : arr[i]).trim());
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n >= 0 && out.indexOf(n) === -1) out.push(n);
+      }
+    }
+    return out;
+  }
+
+  async function fetchGcodeRangeText(url, startByte, endByte, fileSize) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    try {
+      const res = await fetch(url, {
+        headers: { Range: 'bytes=' + startByte + '-' + endByte },
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (!res.ok) return '';
+      if (res.status === 200 && fileSize && fileSize > 512 * 1024) {
+        if (ctrl) ctrl.abort();
+        return '';
+      }
+      return await res.text();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function parseGcodeToolUsageText(text, maxTools) {
+    const usedSet = {};
+    const weightsByIdx = {};
+    let parsedTypes = null;
+    let parsedColors = null;
+    let foundUsageLine = false;
+    const lines = String(text || '').split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line[0] !== ';') continue;
+
+      let m = /^;\s*filament used \[g\]\s*[:=]\s*(.+)$/i.exec(line) || /^;\s*filament_used_g\s*[:=]\s*(.+)$/i.exec(line);
+      if (m) {
+        const nums = parseNumericList(m[1]);
+        if (nums.length > 0 && nums.some(function (v) { return Number.isFinite(v) && v > 0.001; })) {
+          foundUsageLine = true;
+          nums.forEach(function (v, idx) {
+            if (Number.isFinite(v) && v > 0.001) {
+              usedSet[idx] = true;
+              weightsByIdx[idx] = v;
+            }
+          });
+        }
+        continue;
+      }
+
+      m = /^;\s*filament used \[(?:mm|cm3)\]\s*[:=]\s*(.+)$/i.exec(line);
+      if (m) {
+        const nums = parseNumericList(m[1]);
+        if (nums.length > 0 && nums.some(function (v) { return Number.isFinite(v) && v > 0.001; })) {
+          foundUsageLine = true;
+          nums.forEach(function (v, idx) {
+            if (Number.isFinite(v) && v > 0.001) usedSet[idx] = true;
+          });
+        }
+        continue;
+      }
+
+      m = /^;\s*referenced_tools\s*[:=]\s*(.+)$/i.exec(line);
+      if (m) {
+        const idxs = parseToolIndexList(m[1]);
+        if (idxs.length > 0) {
+          foundUsageLine = true;
+          idxs.forEach(function (idx) { usedSet[idx] = true; });
+        }
+        continue;
+      }
+
+      if (!parsedTypes) {
+        m = /^;\s*filament_type\s*[:=]\s*(.+)$/i.exec(line);
+        if (m) {
+          parsedTypes = m[1].replace(/^["']|["']$/g, '').split(/[;,]/).map(function (s) { return s.trim().replace(/^["']|["']$/g, ''); }).filter(Boolean);
+        }
+      }
+      if (!parsedColors) {
+        m = /^;\s*filament_colou?r\s*[:=]\s*(.+)$/i.exec(line);
+        if (m) {
+          parsedColors = m[1].replace(/^["']|["']$/g, '').split(/[;,]/).map(function (s) { return s.trim().replace(/^["']|["']$/g, ''); }).filter(Boolean);
+        }
+      }
+    }
+
+    // Fallback: inspect non-comment G-code lines in header/start section for explicit tool commands
+    if (!foundUsageLine) {
+      for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i].split(';')[0].trim();
+        if (!raw) continue;
+        let m = /^T(\d+)\b/.exec(raw) || /\bM620\s+S(\d+)A\b/i.exec(raw) || /\bSTART_PRINT\b.*\b(?:INITIAL_TOOL|EXTRUDER|TOOL|T)=(\d+)\b/i.exec(raw);
+        if (m) {
+          const idx = parseInt(m[1], 10);
+          if (Number.isFinite(idx) && idx >= 0 && (!maxTools || idx < maxTools)) {
+            usedSet[idx] = true;
+          }
+        }
+      }
+    }
+
+    const usedIndices = Object.keys(usedSet)
+      .map(function (k) { return parseInt(k, 10); })
+      .filter(function (n) { return Number.isFinite(n) && n >= 0; })
+      .sort(function (a, b) { return a - b; });
+
+    return { usedIndices: usedIndices, weightsByIdx: weightsByIdx, parsedTypes: parsedTypes, parsedColors: parsedColors };
+  }
+
+  async function scanGcodeForUsedTools(filename, fileSize, maxTools) {
+    const encoded = String(filename || '')
+      .replace(/^\/+/, '')
+      .split('/')
+      .map(function (seg) { return encodeURIComponent(seg); })
+      .join('/');
+    const base = state.apiBase != null ? state.apiBase : '';
+    const url = base + '/server/files/gcodes/' + encoded;
+
+    // Creality Print / OrcaSlicer / PrusaSlicer write per-tool filament usage and config blocks
+    // at the end of the G-code file — check the last 96 KB first.
+    let tailText = '';
+    if (fileSize && fileSize > 0) {
+      const tailStart = Math.max(0, fileSize - 98304);
+      tailText = await fetchGcodeRangeText(url, tailStart, fileSize - 1, fileSize);
+      if (tailText) {
+        const tailRes = parseGcodeToolUsageText(tailText, maxTools);
+        if (tailRes.usedIndices.length > 0) return tailRes;
+      }
+    }
+
+    // Fallback: inspect the header/start block (up to 192 KB to clear embedded thumbnails)
+    const headEnd = fileSize && fileSize > 0 ? Math.min(fileSize - 1, 196607) : 196607;
+    const headText = await fetchGcodeRangeText(url, 0, headEnd, fileSize);
+    if (!headText && !tailText) return null;
+    return parseGcodeToolUsageText(headText + '\n' + tailText, maxTools);
+  }
+
+  function autoAssignPrintMappings(tools, occupiedSlots, extSpool) {
+    const mappings = {};
+    const used = {};
+    const singleTool = tools.length === 1;
+
+    tools.forEach(function (t) {
+      const wantType = t.type && t.type !== 'Any' ? String(t.type).toUpperCase() : null;
+      const matchesType = function (s) {
+        return !wantType || (s.type && String(s.type).toUpperCase() === wantType);
+      };
+
+      let pick = null;
+      // 1. Prefer the currently Loaded CFS slot if it matches material type (and color if specified)
+      if (t.colorHex) {
+        pick = occupiedSlots.find(function (s) {
+          return s.active && !used[s.id] && s.colorHex === t.colorHex && matchesType(s);
+        });
+      }
+      if (!pick) {
+        pick = occupiedSlots.find(function (s) {
+          return s.active && !used[s.id] && matchesType(s);
+        });
+      }
+      // 2. Any occupied CFS slot matching both color and material type
+      if (!pick && t.colorHex) {
+        pick = occupiedSlots.find(function (s) {
+          return !used[s.id] && s.colorHex === t.colorHex && matchesType(s);
+        });
+      }
+      // 3. Any occupied CFS slot matching material type
+      if (!pick && wantType) {
+        pick = occupiedSlots.find(function (s) {
+          return !used[s.id] && matchesType(s);
+        });
+      }
+      // 4. External spool holder if it matches the requested material type (when no CFS slot matched)
+      if (!pick && singleTool && extSpool && extSpool.occupied && wantType && matchesType(extSpool)) {
+        mappings[t.tool] = 'EXT';
+        return;
+      }
+      // 5. Fallback: currently active CFS slot, then first unused occupied CFS slot, else EXT
+      if (!pick) {
+        pick =
+          occupiedSlots.find(function (s) { return s.active && !used[s.id]; }) ||
+          occupiedSlots.find(function (s) { return !used[s.id]; }) ||
+          occupiedSlots[0] ||
+          null;
+      }
+      mappings[t.tool] = pick ? pick.id : 'EXT';
+      if (pick) used[pick.id] = true;
+    });
+    return mappings;
+  }
+
   async function openPrintLauncher() {
     state.editModal = null;
     state.timelapsePreview = null;
@@ -1933,10 +2151,14 @@
       search: '',
       selectedFile: '',
       fileTools: [],
+      allFileTools: [],
+      hiddenUnusedCount: 0,
+      showAllTools: false,
+      activeToolKey: null,
       mappings: {},
       autoLevel: true,
-      useCfs: true,
       starting: false,
+      metaLoading: false,
       metaError: null,
     };
     renderModal();
@@ -1976,7 +2198,12 @@
     if (!state.printModal) return;
     state.printModal.selectedFile = filename;
     state.printModal.metaError = null;
+    state.printModal.metaLoading = true;
     state.printModal.fileTools = [];
+    state.printModal.allFileTools = [];
+    state.printModal.hiddenUnusedCount = 0;
+    state.printModal.showAllTools = false;
+    state.printModal.activeToolKey = null;
     state.printModal.fileThumbUrl = null;
     state.printModal.fileMeta = null;
     renderModal();
@@ -1986,11 +2213,17 @@
     units.forEach(function (u) {
       u.slots.forEach(function (s) { if (s.occupied) occupiedSlots.push(s); });
     });
+    const extSpool = buildExternalSpool();
+    const fileEntry = (state.printModal.files || []).find(function (f) { return f.path === filename; });
+    const fileSize = fileEntry ? Number(fileEntry.size) || 0 : 0;
 
-    let tools = [];
+    let allTools = [];
+    let usedIndices = [];
+    const weightsByIdx = {};
     let thumbUrl = null;
     let fileMeta = null;
     const mock = getMockBridge();
+
     try {
       let meta = null;
       if (mock && typeof mock.getGcodeMeta === 'function') {
@@ -2003,6 +2236,9 @@
           meta = d && d.result ? d.result : null;
         }
       }
+
+      let rawTypes = [];
+      let rawColors = [];
       if (meta) {
         thumbUrl = resolveGcodeThumbUrl(filename, meta);
         fileMeta = {
@@ -2010,59 +2246,113 @@
           slicerVersion: meta.slicer_version || null,
           estimatedTime: meta.estimated_time || null,
           layerCount: meta.layer_count || null,
+          filamentWeightTotal: Number(meta.filament_weight_total) > 0 ? Number(meta.filament_weight_total) : null,
+          firstLayerBedTemp: Number(meta.first_layer_bed_temp) > 0 ? Number(meta.first_layer_bed_temp) : null,
         };
-        const rawTypes = Array.isArray(meta.filament_type)
-          ? meta.filament_type
+        rawTypes = Array.isArray(meta.filament_type)
+          ? meta.filament_type.map(function (s) { return String(s || '').trim().replace(/^["']|["']$/g, ''); }).filter(Boolean)
           : typeof meta.filament_type === 'string'
-          ? meta.filament_type.split(/[;,]/).map(function (s) { return s.trim(); }).filter(Boolean)
+          ? meta.filament_type.split(/[;,]/).map(function (s) { return s.trim().replace(/^["']|["']$/g, ''); }).filter(Boolean)
           : [];
-        const rawColors = Array.isArray(meta.filament_colors)
-          ? meta.filament_colors
+        rawColors = Array.isArray(meta.filament_colors)
+          ? meta.filament_colors.map(function (s) { return String(s || '').trim().replace(/^["']|["']$/g, ''); }).filter(Boolean)
           : typeof meta.filament_colour === 'string'
-          ? meta.filament_colour.split(/[;,]/).map(function (s) { return s.trim(); }).filter(Boolean)
+          ? meta.filament_colour.split(/[;,]/).map(function (s) { return s.trim().replace(/^["']|["']$/g, ''); }).filter(Boolean)
           : [];
-        const count = Math.max(1, rawTypes.length, rawColors.length);
-        for (let i = 0; i < count; i++) {
-          tools.push({
-            idx: i,
-            tool: 'T' + i,
-            type: rawTypes[i] || 'PLA',
-            colorHex: parseColorHex(rawColors[i]) || null,
+
+        // Check per-tool usage reported directly by Moonraker metadata
+        const metaWeights = Array.isArray(meta.filament_weights)
+          ? meta.filament_weights
+          : typeof meta.filament_weights === 'string'
+          ? parseNumericList(meta.filament_weights)
+          : Array.isArray(meta.filament_used_g)
+          ? meta.filament_used_g
+          : typeof meta.filament_used_g === 'string'
+          ? parseNumericList(meta.filament_used_g)
+          : null;
+        if (metaWeights && metaWeights.length > 0) {
+          metaWeights.forEach(function (w, idx) {
+            const num = Number(w);
+            if (Number.isFinite(num) && num > 0.001) {
+              weightsByIdx[idx] = num;
+              if (usedIndices.indexOf(idx) === -1) usedIndices.push(idx);
+            }
+          });
+        }
+        const metaMm = Array.isArray(meta.filament_used_mm)
+          ? meta.filament_used_mm
+          : typeof meta.filament_used_mm === 'string'
+          ? parseNumericList(meta.filament_used_mm)
+          : null;
+        if (usedIndices.length === 0 && metaMm && metaMm.length > 0) {
+          metaMm.forEach(function (mm, idx) {
+            if (Number(mm) > 0.001 && usedIndices.indexOf(idx) === -1) usedIndices.push(idx);
+          });
+        }
+        if (usedIndices.length === 0 && meta.referenced_tools) {
+          usedIndices = parseToolIndexList(meta.referenced_tools);
+        }
+      }
+
+      // If Moonraker metadata listed multiple project filaments without identifying which ones are
+      // actually used (common with Creality Print / OrcaSlicer), scan just the G-code header/footer.
+      const totalListed = Math.max(rawTypes.length, rawColors.length);
+      if (!mock && (totalListed > 1 && usedIndices.length === 0 || totalListed === 0)) {
+        const scanned = await scanGcodeForUsedTools(filename, fileSize, totalListed || 16);
+        if (scanned) {
+          if (rawTypes.length === 0 && scanned.parsedTypes) rawTypes = scanned.parsedTypes;
+          if (rawColors.length === 0 && scanned.parsedColors) rawColors = scanned.parsedColors;
+          if (scanned.usedIndices.length > 0) usedIndices = scanned.usedIndices;
+          Object.keys(scanned.weightsByIdx).forEach(function (k) {
+            weightsByIdx[Number(k)] = scanned.weightsByIdx[k];
           });
         }
       }
+
+      const maxIdxFromUsed = usedIndices.length > 0 ? usedIndices[usedIndices.length - 1] + 1 : 0;
+      const count = Math.max(1, rawTypes.length, rawColors.length, maxIdxFromUsed);
+      for (let i = 0; i < count; i++) {
+        allTools.push({
+          idx: i,
+          tool: 'T' + i,
+          virtualSlot: toolIndexToVirtualSlot(i),
+          type: rawTypes[i] || 'Any',
+          colorHex: parseColorHex(rawColors[i]) || null,
+          usedG: Number.isFinite(weightsByIdx[i]) ? weightsByIdx[i] : null,
+        });
+      }
     } catch (_) {}
 
-    if (tools.length === 0) {
-      tools = [{ idx: 0, tool: 'T0', type: 'Any', colorHex: null }];
+    if (allTools.length === 0) {
+      allTools = [{ idx: 0, tool: 'T0', virtualSlot: 'T1A', type: 'Any', colorHex: null, usedG: null }];
+    }
+
+    let usedTools = allTools;
+    if (usedIndices.length > 0) {
+      const filtered = allTools.filter(function (t) { return usedIndices.indexOf(t.idx) !== -1; });
+      if (filtered.length > 0) usedTools = filtered;
+    }
+
+    if (usedTools.length === 1 && usedTools[0].usedG == null && fileMeta && fileMeta.filamentWeightTotal) {
+      usedTools[0].usedG = fileMeta.filamentWeightTotal;
     }
 
     if (!state.printModal || state.printModal.selectedFile !== filename) return;
-    state.printModal.fileTools = tools;
+    state.printModal.metaLoading = false;
+    state.printModal.allFileTools = allTools;
+    state.printModal.fileTools = usedTools;
+    state.printModal.hiddenUnusedCount = Math.max(0, allTools.length - usedTools.length);
+    state.printModal.activeToolKey = usedTools[0].tool;
     state.printModal.fileThumbUrl = thumbUrl;
     state.printModal.fileMeta = fileMeta;
 
-    // Auto-match slicer tools to physical CFS slots by material type & color
-    const mappings = {};
-    const used = {};
-    tools.forEach(function (t) {
-      let pick = null;
-      if (t.colorHex) {
-        pick = occupiedSlots.find(function (s) {
-          return !used[s.id] && s.colorHex === t.colorHex && (!t.type || t.type === 'Any' || (s.type || '').toUpperCase() === t.type.toUpperCase());
-        });
-      }
-      if (!pick && t.type && t.type !== 'Any') {
-        pick = occupiedSlots.find(function (s) {
-          return !used[s.id] && (s.type || '').toUpperCase() === t.type.toUpperCase();
-        });
-      }
-      if (!pick) {
-        pick = occupiedSlots.find(function (s) { return !used[s.id]; }) || occupiedSlots[0] || null;
-      }
-      mappings[t.tool] = pick ? pick.id : 'EXT';
-      if (pick) used[pick.id] = true;
-    });
+    // Auto-match used tools first, then fill any remaining unused presets in case "Show all" is clicked
+    const mappings = autoAssignPrintMappings(usedTools, occupiedSlots, extSpool);
+    const extraTools = allTools.filter(function (t) { return !mappings[t.tool]; });
+    if (extraTools.length > 0) {
+      const extraMap = autoAssignPrintMappings(extraTools, occupiedSlots, extSpool);
+      Object.keys(extraMap).forEach(function (k) { mappings[k] = extraMap[k]; });
+    }
     state.printModal.mappings = mappings;
     renderModal();
   }
@@ -2077,38 +2367,77 @@
     pm.starting = true;
     renderModal();
 
+    const activeTools = pm.showAllTools ? pm.allFileTools || [] : pm.fileTools || [];
+    const activeMappings = {};
+    activeTools.forEach(function (t) {
+      activeMappings[t.tool] = (pm.mappings && pm.mappings[t.tool]) || 'EXT';
+    });
+
+    const cfsTools = activeTools.filter(function (t) {
+      const slot = activeMappings[t.tool];
+      return slot && slot !== 'EXT';
+    });
+    const useCfs = cfsTools.length > 0;
+
+    // K2 Plus Creality box_wrapper registers BOX_MODIFY_TN and BOX_ENABLE_CFS_PRINT
+    // without help docstrings, so /printer/gcode/help omits them even when active.
+    const hasBoxWrapper = !!(
+      state.box &&
+      typeof state.box === 'object' &&
+      (state.box.map || state.box.T1 || state.box.enable !== undefined)
+    );
+
     const gcodeLines = [];
-    // Apply slot map if CFS is enabled and commands are available
-    if (pm.useCfs) {
-      const toolKeys = Object.keys(pm.mappings || {});
-      if (hasCommand('BOX_SET_BOX_MODE')) {
+    if (useCfs) {
+      if (hasCommand('BOX_MODIFY_TN') || hasBoxWrapper) {
+        const mapParts = cfsTools.map(function (t) { return t.virtualSlot + '=' + activeMappings[t.tool]; });
+        gcodeLines.push('BOX_MODIFY_TN ' + mapParts.join(' '));
+      } else if (hasCommand('SET_BOX_MAP')) {
+        const mapParts = cfsTools.map(function (t) { return t.tool + '=' + activeMappings[t.tool]; });
+        gcodeLines.push('SET_BOX_MAP ' + mapParts.join(' '));
+      } else if (hasCommand('SET_TNN_MAP') || hasCommand('BOX_SET_TNN_MAP')) {
+        const cmd = hasCommand('SET_TNN_MAP') ? 'SET_TNN_MAP' : 'BOX_SET_TNN_MAP';
+        const mapParts = cfsTools.map(function (t) { return t.virtualSlot + '=' + activeMappings[t.tool]; });
+        gcodeLines.push(cmd + ' ' + mapParts.join(' '));
+      } else if (activeTools.length === 1) {
+        const chosenSlot = activeMappings[activeTools[0].tool];
+        const active = getActiveSlotObj();
+        if (!active || active.id !== chosenSlot) {
+          gcodeLines.push(buildLoadGcode(chosenSlot, active ? active.id : null));
+        }
+      }
+
+      if (hasCommand('BOX_ENABLE_CFS_PRINT') || hasBoxWrapper) {
+        gcodeLines.push('BOX_ENABLE_CFS_PRINT ENABLE=1');
+      } else if (hasCommand('BOX_SET_BOX_MODE')) {
         gcodeLines.push('BOX_SET_BOX_MODE MODE=1');
       }
-      const mapParts = [];
-      toolKeys.forEach(function (tk, i) {
-        const slot = pm.mappings[tk];
-        if (slot && slot !== 'EXT') {
-          mapParts.push('T' + i + '=' + slot);
-        }
-      });
-      if (mapParts.length > 0 && hasCommand('SET_BOX_MAP')) {
-        gcodeLines.push('SET_BOX_MAP ' + mapParts.join(' '));
-      } else if (toolKeys.length === 1 && pm.mappings.T0 && pm.mappings.T0 !== 'EXT') {
-        const active = getActiveSlotObj();
-        if (!active || active.id !== pm.mappings.T0) {
-          gcodeLines.push(buildLoadGcode(pm.mappings.T0, active ? active.id : null));
-        }
-      }
+    } else if (hasCommand('BOX_ENABLE_CFS_PRINT') || hasBoxWrapper) {
+      gcodeLines.push('BOX_ENABLE_CFS_PRINT ENABLE=0');
+    } else if (hasCommand('BOX_SET_BOX_MODE')) {
+      gcodeLines.push('BOX_SET_BOX_MODE MODE=0');
     }
 
-    if (pm.autoLevel && hasCommand('BED_MESH_CALIBRATE')) {
-      gcodeLines.push('BED_MESH_CALIBRATE');
+    const meshLines = [];
+    if (pm.autoLevel) {
+      if (hasCommand('BED_MESH_CALIBRATE_START_PRINT')) {
+        const bedTemp = pm.fileMeta && Number(pm.fileMeta.firstLayerBedTemp);
+        meshLines.push(
+          Number.isFinite(bedTemp) && bedTemp > 0
+            ? 'BED_MESH_CALIBRATE_START_PRINT BED_TEMP=' + Math.round(bedTemp)
+            : 'BED_MESH_CALIBRATE_START_PRINT'
+        );
+      } else if (hasCommand('BED_MESH_CALIBRATE')) {
+        meshLines.push('G28');
+        meshLines.push('BED_MESH_CALIBRATE');
+      }
     }
 
     const mock = getMockBridge();
     try {
+      const fname = pm.selectedFile;
       if (mock && typeof mock.startPrint === 'function') {
-        await mock.startPrint(pm.selectedFile, pm.mappings, gcodeLines);
+        await mock.startPrint(fname, activeMappings, gcodeLines.concat(meshLines));
       } else {
         const base = state.apiBase != null ? state.apiBase : '';
         if (gcodeLines.length > 0) {
@@ -2117,14 +2446,42 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ script: gcodeLines.join('\n') }),
           });
-          if (!gRes.ok) throw new Error('Pre-print setup failed (HTTP ' + gRes.status + ')');
+          if (!gRes.ok) throw new Error('Pre-print CFS setup failed (HTTP ' + gRes.status + ')');
         }
-        const pRes = await fetch(base + '/printer/print/start?filename=' + encodeURIComponent(pm.selectedFile), {
+        if (meshLines.length > 0 && !/["\r\n]/.test(fname)) {
+          // Run Bed Mesh + SDCARD_PRINT_FILE as one printer-side script so the print
+          // starts automatically after calibration without blocking the modal UI.
+          const meshAndPrint = meshLines.concat([
+            'SDCARD_PRINT_FILE FILENAME="' + fname.replace(/\\/g, '\\\\') + '"',
+          ]).join('\n');
+          fetch(base + '/printer/gcode/script', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ script: meshAndPrint }),
+          }).then(function (r) {
+            if (!r.ok) showCfsToast('error', 'Auto Bed Mesh / print start failed (HTTP ' + r.status + ')');
+          }).catch(function (e) {
+            showCfsToast('error', 'Auto Bed Mesh error: ' + (e && e.message ? e.message : String(e)));
+          });
+          state.printModal = null;
+          renderModal();
+          showCfsToast('success', 'Running Auto Bed Mesh, then starting: ' + fname);
+          setTimeout(pollMoonrakerOnce, 1000);
+          return;
+        }
+        if (meshLines.length > 0) {
+          const mRes = await fetch(base + '/printer/gcode/script', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ script: meshLines.join('\n') }),
+          });
+          if (!mRes.ok) throw new Error('Auto Bed Mesh failed (HTTP ' + mRes.status + ')');
+        }
+        const pRes = await fetch(base + '/printer/print/start?filename=' + encodeURIComponent(fname), {
           method: 'POST',
         });
         if (!pRes.ok) throw new Error('Start print failed (HTTP ' + pRes.status + ')');
       }
-      const fname = pm.selectedFile;
       state.printModal = null;
       renderModal();
       showCfsToast('success', 'Started print: ' + fname);
@@ -2606,8 +2963,97 @@
         display: grid; grid-template-columns: 1fr auto 1.3fr; align-items: center; gap: 8px;
         padding: 7px 9px; border-radius: 5px; border: 1px solid var(--cfs-border); background: var(--cfs-bg-slot);
       }
-      .cfs-modal-lg { max-width: 560px; }
+      .cfs-modal-lg { max-width: 590px; }
       .cfs-video-player { width: 100%; max-height: 62vh; background: #000; border-radius: 4px; display: block; }
+      .cfs-tool-tabs {
+        display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+      }
+      .cfs-tool-tab {
+        display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+        border-radius: 6px; border: 1px solid var(--cfs-border-strong); background: var(--cfs-bg-slot);
+        color: var(--cfs-text); cursor: pointer; font-size: 12px; transition: border-color 0.15s, background 0.15s;
+      }
+      .cfs-tool-tab:hover { border-color: var(--cfs-accent); }
+      .cfs-tool-tab.is-active {
+        border-color: var(--cfs-accent); background: rgba(33, 150, 243, 0.16);
+        box-shadow: 0 0 0 1px var(--cfs-accent) inset;
+      }
+      .cfs-picker-unit {
+        border: 1px solid var(--cfs-border); border-radius: 6px; padding: 8px 9px;
+        background: rgba(128, 128, 128, 0.05); margin-bottom: 8px;
+      }
+      .cfs-picker-unit-hdr {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        margin-bottom: 7px; font-size: 12px; font-weight: 600;
+      }
+      .cfs-picker-grid {
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px;
+      }
+      @media (max-width: 520px) {
+        .cfs-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      .cfs-pick-slot {
+        display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px;
+        padding: 8px 6px; border-radius: 6px; border: 1.5px solid var(--cfs-border-strong);
+        background: var(--cfs-bg-slot); color: var(--cfs-text); cursor: pointer;
+        transition: border-color 0.15s, background 0.15s, transform 0.1s;
+        min-width: 0; font-family: inherit;
+      }
+      .cfs-pick-slot:hover:not(:disabled) { border-color: var(--cfs-accent); background: rgba(33, 150, 243, 0.08); }
+      .cfs-pick-slot.is-selected {
+        border-color: var(--cfs-accent); background: rgba(33, 150, 243, 0.16);
+        box-shadow: 0 0 0 1px var(--cfs-accent) inset;
+      }
+      .cfs-pick-slot.is-empty {
+        opacity: 0.45; cursor: not-allowed; border-style: dashed; background: var(--cfs-bg-empty);
+      }
+      .cfs-pick-slot-top {
+        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 3px; font-size: 11px;
+      }
+      .cfs-pick-spool {
+        width: 28px; height: 28px; border-radius: 50%; position: relative;
+        box-shadow: inset 0 1px 2px rgba(255,255,255,0.22), 0 1px 3px rgba(0,0,0,0.35);
+        flex-shrink: 0;
+      }
+      .cfs-pick-spool-hub {
+        position: absolute; top: 50%; left: 50%; width: 10px; height: 10px;
+        transform: translate(-50%, -50%); border-radius: 50%;
+        background: var(--cfs-bg-slot); border: 1.5px solid rgba(128,128,128,0.45);
+      }
+      .cfs-pick-name {
+        width: 100%; font-size: 11.5px; font-weight: 600;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .cfs-pick-sub {
+        width: 100%; font-size: 10.5px; color: var(--cfs-text-muted);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .cfs-pick-badge {
+        display: inline-block; padding: 1px 5px; border-radius: 9px; font-size: 9.5px;
+        font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;
+      }
+      .cfs-pick-badge-sel { background: var(--cfs-accent); color: #fff; }
+      .cfs-pick-badge-other { background: rgba(128, 128, 128, 0.28); color: var(--cfs-text); }
+      .cfs-pick-ext {
+        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: 9px 11px; border-radius: 6px; border: 1.5px solid var(--cfs-border-strong);
+        background: var(--cfs-bg-slot); color: var(--cfs-text); cursor: pointer; text-align: left;
+        transition: border-color 0.15s, background 0.15s; font-family: inherit;
+      }
+      .cfs-pick-ext:hover { border-color: var(--cfs-accent); background: rgba(33, 150, 243, 0.08); }
+      .cfs-pick-ext.is-selected {
+        border-color: var(--cfs-accent); background: rgba(33, 150, 243, 0.16);
+        box-shadow: 0 0 0 1px var(--cfs-accent) inset;
+      }
+      .cfs-link-btn {
+        background: none; border: none; padding: 0; color: var(--cfs-accent);
+        cursor: pointer; font-size: 11px; font-family: inherit; text-decoration: underline;
+      }
+      .cfs-print-summary {
+        font-size: 11.5px; color: var(--cfs-text-muted); padding: 7px 9px;
+        border-radius: 5px; background: rgba(128, 128, 128, 0.08);
+        border: 1px solid var(--cfs-border); margin-top: 8px;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -3518,17 +3964,43 @@
     const pm = state.printModal;
     const units = buildUnifiedUnits().filter(function (u) { return u.connected; });
     const allSlots = [];
+    const slotUnitMap = {};
     units.forEach(function (u) {
-      u.slots.forEach(function (s) { allSlots.push(s); });
+      u.slots.forEach(function (s) {
+        allSlots.push(s);
+        slotUnitMap[s.id] = u;
+      });
     });
+    const extSpool = buildExternalSpool();
+    const activeLoadedSlot = getActiveSlotObj();
+
     const q = (pm.search || '').trim().toLowerCase();
     const filtered = pm.files.filter(function (f) {
       return !q || (f.path || '').toLowerCase().indexOf(q) !== -1;
     }).slice(0, 60);
 
+    const visibleTools = pm.showAllTools ? (pm.allFileTools || []) : (pm.fileTools || []);
+    const isMulti = visibleTools.length > 1;
+    let activeTool = visibleTools.find(function (t) { return t.tool === pm.activeToolKey; }) || visibleTools[0] || null;
+    if (activeTool && pm.activeToolKey !== activeTool.tool) {
+      pm.activeToolKey = activeTool.tool;
+    }
+
+    const describeAssignedSlot = function (slotId) {
+      if (!slotId || slotId === 'EXT') {
+        const extLabel = extSpool && extSpool.occupied ? 'External Spool Holder (' + (extSpool.name || extSpool.type || 'Manual') + ')' : 'External Spool Holder';
+        return extLabel;
+      }
+      const s = allSlots.find(function (x) { return x.id === slotId; });
+      const u = slotUnitMap[slotId];
+      const unitPrefix = u ? u.type + ' #' + u.unitNum + ' (' + u.key + ') · ' : '';
+      if (!s) return unitPrefix + slotId;
+      return unitPrefix + s.id + ' (' + (s.name || s.type || 'Filament') + (s.active ? ' · Loaded' : '') + ')';
+    };
+
     let html = '<div class="cfs-modal cfs-modal-lg">';
     html += '  <div class="cfs-modal-hdr">';
-    html += '    <span>Start Print with CFS Slot Mapping</span>';
+    html += '    <span>Start Print with CFS</span>';
     html += '    <button class="cfs-icon-btn" data-modal-action="close" title="Close">&times;</button>';
     html += '  </div>';
     html += '  <div class="cfs-modal-body">';
@@ -3555,68 +4027,221 @@
       html += '      </select>';
       html += '    </div>';
 
-      if (pm.fileThumbUrl || pm.fileMeta) {
+      // File preview & sliced material summary
+      if (pm.selectedFile) {
         const fm = pm.fileMeta || {};
         const metaBits = [];
         if (fm.slicer) metaBits.push(fm.slicer + (fm.slicerVersion ? ' ' + fm.slicerVersion : ''));
         if (fm.estimatedTime) metaBits.push('Est. ' + fmtDuration(fm.estimatedTime));
         if (fm.layerCount) metaBits.push(fm.layerCount + ' layers');
+
         html += '    <div style="display:flex;align-items:center;gap:12px;padding:8px 10px;margin-bottom:10px;border-radius:6px;background:rgba(128,128,128,0.1);border:1px solid rgba(128,128,128,0.18);">';
         if (pm.fileThumbUrl) {
           html += '      <img src="' + esc(pm.fileThumbUrl) + '" alt="G-code preview" style="width:64px;height:64px;object-fit:contain;border-radius:4px;background:rgba(0,0,0,0.25);flex-shrink:0;" onerror="this.style.display=\'none\'" />';
         }
         html += '      <div style="min-width:0;flex:1;">';
-        html += '        <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(pm.selectedFile || '') + '">' + esc(pm.selectedFile || '') + '</div>';
+        html += '        <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(pm.selectedFile) + '">' + esc(pm.selectedFile) + '</div>';
         if (metaBits.length > 0) {
           html += '        <div style="font-size:11px;color:var(--cfs-text-muted);margin-top:2px;">' + esc(metaBits.join(' · ')) + '</div>';
+        }
+        if (pm.metaLoading) {
+          html += '        <div style="font-size:11px;color:var(--cfs-text-muted);margin-top:4px;">Inspecting sliced filament requirements...</div>';
+        } else if (visibleTools.length > 0) {
+          html += '        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;font-size:11.5px;">';
+          html += '          <span style="color:var(--cfs-text-muted);">Sliced for:</span>';
+          if (!isMulti) {
+            const t0 = visibleTools[0];
+            if (t0.colorHex) {
+              html += '          <span class="cfs-swatch-sm" style="width:12px;height:12px;background:' + esc(t0.colorHex) + ';"></span>';
+            }
+            html += '          <strong>' + esc(t0.type || 'Filament') + '</strong>';
+            if (t0.usedG != null) {
+              html += '          <span style="color:var(--cfs-text-muted);">(' + esc(t0.usedG < 10 ? t0.usedG.toFixed(1) : Math.round(t0.usedG)) + 'g)</span>';
+            }
+          } else {
+            html += '          <strong>' + esc(visibleTools.length) + ' filaments</strong>';
+          }
+          if (pm.hiddenUnusedCount > 0) {
+            html += '          <span style="color:var(--cfs-text-dim);">·</span>';
+            if (pm.showAllTools) {
+              html += '          <button type="button" class="cfs-link-btn" data-modal-action="toggle-all-tools">Show used only (' + esc((pm.fileTools || []).length) + ')</button>';
+            } else {
+              html += '          <span style="font-size:11px;color:var(--cfs-text-muted);">' + esc(pm.hiddenUnusedCount) + ' unused slicer preset' + (pm.hiddenUnusedCount === 1 ? '' : 's') + ' hidden</span>';
+              html += '          <button type="button" class="cfs-link-btn" data-modal-action="toggle-all-tools">Show all (' + esc((pm.allFileTools || []).length) + ')</button>';
+            }
+          }
+          html += '        </div>';
         }
         html += '      </div>';
         html += '    </div>';
       }
 
-      html += '    <div class="cfs-field">';
-      html += '      <label>Slicer Tool &rarr; CFS Slot Mapping</label>';
-      html += '      <div style="display:flex;flex-direction:column;gap:6px;">';
-      (pm.fileTools || []).forEach(function (t) {
-        const chosenId = (pm.mappings && pm.mappings[t.tool]) || 'EXT';
-        const chosenSlot = allSlots.find(function (s) { return s.id === chosenId; });
-        const typeMismatch = chosenSlot && t.type && t.type !== 'Any' && chosenSlot.type &&
-          chosenSlot.type.toUpperCase() !== t.type.toUpperCase();
-        html += '        <div class="cfs-map-row">';
-        html += '          <div style="display:flex;align-items:center;gap:6px;min-width:0;">';
-        html += '            <span class="cfs-swatch-sm" style="background:' + esc(t.colorHex || '#777') + ';"></span>';
-        html += '            <div style="min-width:0;"><strong>' + esc(t.tool) + '</strong> <span style="color:var(--cfs-text-muted);font-size:11px;">' + esc(t.type) + '</span></div>';
-        html += '          </div>';
-        html += '          <span style="color:var(--cfs-text-muted);">&rarr;</span>';
-        html += '          <div>';
-        html += '            <select class="cfs-select" style="padding:5px 7px;font-size:12px;" data-modal-field="mapTool" data-tool="' + esc(t.tool) + '">';
-        allSlots.forEach(function (s) {
-          const lbl = s.id + (s.occupied ? ' — ' + (s.name || s.type || 'Filament') + (s.colorHex ? ' ' + s.colorHex.toUpperCase() : '') : ' (Empty)');
-          html += '<option value="' + esc(s.id) + '"' + (chosenId === s.id ? ' selected' : '') + '>' + esc(lbl) + '</option>';
-        });
-        html += '              <option value="EXT"' + (chosenId === 'EXT' ? ' selected' : '') + '>External Spool Holder</option>';
-        html += '            </select>';
-        if (typeMismatch) {
-          html += '            <div style="font-size:10.5px;color:var(--cfs-warn);margin-top:2px;">&#9888; Slicer expects ' + esc(t.type) + ', slot has ' + esc(chosenSlot.type) + '</div>';
+      if (!pm.metaLoading && activeTool) {
+        // Multi-filament selector tabs (only when the print actually uses 2+ filaments, or user expanded all)
+        if (isMulti) {
+          html += '    <div class="cfs-field" style="margin-bottom:8px;">';
+          html += '      <label>Filaments Used in Print (click one, then pick a spool below)</label>';
+          html += '      <div class="cfs-tool-tabs">';
+          visibleTools.forEach(function (t, idx) {
+            const assigned = (pm.mappings && pm.mappings[t.tool]) || 'EXT';
+            const isActiveTab = activeTool && activeTool.tool === t.tool;
+            html += '        <button type="button" class="cfs-tool-tab' + (isActiveTab ? ' is-active' : '') + '" data-modal-action="select-print-tool" data-tool="' + esc(t.tool) + '">';
+            html += '          <span class="cfs-swatch-sm" style="width:12px;height:12px;background:' + esc(t.colorHex || '#777') + ';"></span>';
+            html += '          <span><strong>#' + esc(idx + 1) + '</strong> ' + esc(t.type) + ' <span style="color:var(--cfs-text-muted);font-size:10.5px;">(' + esc(t.tool) + ')</span></span>';
+            html += '          <span style="color:var(--cfs-text-muted);">&rarr;</span>';
+            html += '          <strong>' + esc(assigned === 'EXT' ? 'External' : assigned) + '</strong>';
+            html += '        </button>';
+          });
+          html += '      </div>';
+          html += '    </div>';
         }
+
+        // Visual CFS Filament System Spool Picker
+        const chosenId = (pm.mappings && pm.mappings[activeTool.tool]) || 'EXT';
+        const activeToolIdx = visibleTools.indexOf(activeTool);
+
+        html += '    <div class="cfs-field">';
+        html += '      <label>' + (isMulti
+          ? 'Select Spool for Filament #' + esc(activeToolIdx + 1) + ' (' + esc(activeTool.type) + ' · ' + esc(activeTool.tool) + ')'
+          : 'Select Filament Spool') + '</label>';
+
+        // Connected CFS Units (matching dashboard CFS Filament System)
+        units.forEach(function (u) {
+          html += '      <div class="cfs-picker-unit">';
+          html += '        <div class="cfs-picker-unit-hdr">';
+          html += '          <span>' + esc(u.type) + ' #' + esc(u.unitNum) + ' (' + esc(u.key) + ')</span>';
+          html += '          <span style="font-size:11px;font-weight:400;color:var(--cfs-text-muted);">';
+          if (u.temp !== null) html += esc(u.temp) + '&deg;C';
+          if (u.temp !== null && u.humidity !== null) html += ' &middot; ';
+          if (u.humidity !== null) html += esc(u.humidity) + '% RH';
+          html += '          </span>';
+          html += '        </div>';
+          html += '        <div class="cfs-picker-grid">';
+          u.slots.forEach(function (s) {
+            const isSelected = chosenId === s.id;
+            // In multi-color mode, check which filament numbers are assigned to this slot
+            const assignedNums = [];
+            if (isMulti) {
+              visibleTools.forEach(function (vt, vIdx) {
+                if ((pm.mappings && pm.mappings[vt.tool]) === s.id) assignedNums.push(vIdx + 1);
+              });
+            }
+            const lum = s.colorHex ? colorLuminance(s.colorHex) : 0.5;
+            const spoolBorder = s.colorHex
+              ? lum > 0.85
+                ? '2px solid rgba(128,128,128,0.55)'
+                : lum < 0.12
+                ? '2px solid rgba(255,255,255,0.42)'
+                : '2px solid rgba(255,255,255,0.22)'
+              : '2px solid rgba(128,128,128,0.35)';
+
+            const cls = 'cfs-pick-slot' + (isSelected ? ' is-selected' : '') + (!s.occupied ? ' is-empty' : '');
+            html += '          <button type="button" class="' + cls + '" data-modal-action="pick-slot" data-slot="' + esc(s.id) + '" ' + (!s.occupied ? 'disabled ' : '') + 'title="' + esc(s.occupied ? s.id + ' — ' + (s.name || s.type || 'Filament') : s.id + ' is empty') + '">';
+            html += '            <div class="cfs-pick-slot-top">';
+            html += '              <strong>' + esc(s.id) + '</strong>';
+            if (isSelected) {
+              html += '              <span class="cfs-pick-badge cfs-pick-badge-sel">&#10003;' + (isMulti ? ' #' + esc(activeToolIdx + 1) : '') + '</span>';
+            } else if (assignedNums.length > 0) {
+              html += '              <span class="cfs-pick-badge cfs-pick-badge-other">#' + esc(assignedNums.join(',')) + '</span>';
+            } else if (s.active) {
+              html += '              <span class="cfs-badge cfs-badge-loaded">Loaded</span>';
+            } else if (s.occupied) {
+              html += s.isRfid
+                ? '<span class="cfs-badge cfs-badge-rfid">RFID</span>'
+                : '<span class="cfs-badge cfs-badge-manual">Manual</span>';
+            }
+            html += '            </div>';
+
+            if (s.occupied) {
+              html += '            <div class="cfs-pick-spool" style="background:' + esc(s.colorHex || '#777') + ';border:' + spoolBorder + ';"><div class="cfs-pick-spool-hub"></div></div>';
+              html += '            <div class="cfs-pick-name">' + esc(s.name || s.type || 'Filament') + '</div>';
+              const subLine = (s.type && (s.name || '').toUpperCase().indexOf(s.type.toUpperCase()) === -1 ? s.type + (s.active ? ' · ' : '') : '') + (s.active ? 'Loaded' : (s.type || 'Ready'));
+              html += '            <div class="cfs-pick-sub"' + (s.active ? ' style="color:var(--cfs-ok);font-weight:600;"' : '') + '>' + esc(subLine) + '</div>';
+            } else {
+              html += '            <div class="cfs-pick-spool" style="background:transparent;border:2px dashed rgba(128,128,128,0.4);"></div>';
+              html += '            <div class="cfs-pick-name" style="font-weight:400;color:var(--cfs-text-dim);">Empty</div>';
+              html += '            <div class="cfs-pick-sub">&nbsp;</div>';
+            }
+            html += '          </button>';
+          });
+          html += '        </div>';
+          html += '      </div>';
+        });
+
+        // External Spool Holder clickable card (always available)
+        const extSelected = chosenId === 'EXT';
+        const extColor = extSpool && extSpool.colorHex ? extSpool.colorHex : '#777';
+        const extTitle = extSpool && extSpool.occupied
+          ? (extSpool.name || extSpool.type || 'External Filament') + (extSpool.type && (extSpool.name || '').toUpperCase().indexOf(extSpool.type.toUpperCase()) === -1 ? ' (' + extSpool.type + ')' : '')
+          : 'Manual side feed (CFS disabled)';
+        html += '      <button type="button" class="cfs-pick-ext' + (extSelected ? ' is-selected' : '') + '" data-modal-action="pick-slot" data-slot="EXT">';
+        html += '        <div style="display:flex;align-items:center;gap:9px;min-width:0;">';
+        html += '          <div class="cfs-pick-spool" style="width:24px;height:24px;background:' + esc(extColor) + ';border:2px solid rgba(255,255,255,0.22);"><div class="cfs-pick-spool-hub" style="width:8px;height:8px;"></div></div>';
+        html += '          <div style="min-width:0;">';
+        html += '            <div style="font-size:12.5px;font-weight:600;">External Spool Holder</div>';
+        html += '            <div style="font-size:11px;color:var(--cfs-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(extTitle) + '</div>';
         html += '          </div>';
         html += '        </div>';
-      });
-      html += '      </div>';
-      html += '    </div>';
+        html += '        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">';
+        if (extSpool && extSpool.active) {
+          html += '          <span class="cfs-badge cfs-badge-loaded">Loaded</span>';
+        }
+        if (extSelected) {
+          html += '          <span class="cfs-pick-badge cfs-pick-badge-sel">&#10003; Selected</span>';
+        }
+        html += '        </div>';
+        html += '      </button>';
 
-      html += '    <div class="cfs-field-row">';
-      html += '      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;text-transform:none;">' +
-        '<input type="checkbox" data-modal-field="useCfs"' + (pm.useCfs ? ' checked' : '') + ' /> Enable CFS &amp; Apply Mapping</label>';
-      html += '      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;text-transform:none;">' +
-        '<input type="checkbox" data-modal-field="autoLevel"' + (pm.autoLevel ? ' checked' : '') + ' /> Run Auto Bed Mesh</label>';
-      html += '    </div>';
+        // Material mismatch warnings across visible tools
+        const warnings = [];
+        let anyExternal = false;
+        visibleTools.forEach(function (t, idx) {
+          const cid = (pm.mappings && pm.mappings[t.tool]) || 'EXT';
+          if (cid === 'EXT') {
+            anyExternal = true;
+            if (extSpool && extSpool.occupied && t.type && t.type !== 'Any' && extSpool.type &&
+              extSpool.type.toUpperCase() !== t.type.toUpperCase()) {
+              warnings.push((isMulti ? 'Filament #' + (idx + 1) + ' (' + t.type + ')' : 'File was sliced for ' + t.type) + ', but External Spool Holder is set to ' + extSpool.type + '.');
+            }
+          } else {
+            const slotObj = allSlots.find(function (s) { return s.id === cid; });
+            if (slotObj && t.type && t.type !== 'Any' && slotObj.type &&
+              slotObj.type.toUpperCase() !== t.type.toUpperCase()) {
+              warnings.push((isMulti ? 'Filament #' + (idx + 1) + ' (' + t.type + ')' : 'File was sliced for ' + t.type) + ', but ' + slotObj.id + ' has ' + slotObj.type + '.');
+            }
+          }
+        });
+
+        warnings.forEach(function (w) {
+          html += '      <div class="cfs-banner cfs-banner-warn" style="margin-top:8px;margin-bottom:0;"><span>&#9888; ' + esc(w) + '</span></div>';
+        });
+
+        if (anyExternal && activeLoadedSlot) {
+          html += '      <div class="cfs-banner cfs-banner-info" style="margin-top:8px;margin-bottom:0;"><span>Note: CFS slot <strong>' + esc(activeLoadedSlot.id) + '</strong> is currently loaded. Unload it first if switching to the External Spool Holder.</span></div>';
+        }
+
+        html += '    </div>';
+
+        // Options & clear print summary
+        html += '    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:4px;">';
+        html += '      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;text-transform:none;">' +
+          '<input type="checkbox" data-modal-field="autoLevel"' + (pm.autoLevel ? ' checked' : '') + ' /> Run Auto Bed Mesh before print</label>';
+        html += '    </div>';
+
+        const summaryText = !isMulti
+          ? 'Print using: ' + describeAssignedSlot(chosenId) + (pm.autoLevel ? ' · Auto Bed Mesh ON' : '')
+          : 'Print mapping: ' + visibleTools.map(function (t, i) {
+              const cid = (pm.mappings && pm.mappings[t.tool]) || 'EXT';
+              return '#' + (i + 1) + ' → ' + (cid === 'EXT' ? 'External' : cid);
+            }).join(', ') + (pm.autoLevel ? ' · Auto Bed Mesh ON' : '');
+        html += '    <div class="cfs-print-summary">' + esc(summaryText) + '</div>';
+      }
     }
 
     html += '  </div>';
     html += '  <div class="cfs-modal-ftr">';
     html += '    <button class="cfs-btn" data-modal-action="close">Cancel</button>';
-    html += '    <button class="cfs-btn cfs-btn-primary" data-modal-action="start-mapped-print" ' + (!pm.selectedFile || pm.starting || isPrintingOrPaused() ? 'disabled' : '') + '>' +
+    html += '    <button class="cfs-btn cfs-btn-primary" data-modal-action="start-mapped-print" ' + (!pm.selectedFile || pm.starting || pm.metaLoading || isPrintingOrPaused() ? 'disabled' : '') + '>' +
       (pm.starting ? 'Starting...' : 'Start Print') + '</button>';
     html += '  </div>';
     html += '</div>';
@@ -3666,7 +4291,7 @@
       return;
     }
     const act = ev.target.closest('[data-modal-action]');
-    if (!act) return;
+    if (!act || act.disabled) return;
     const action = act.getAttribute('data-modal-action');
     if (action === 'close') {
       closeAllModals();
@@ -3680,6 +4305,28 @@
       deleteCustomPreset(Number(act.getAttribute('data-preset-idx')));
     } else if (action === 'start-mapped-print') {
       startMappedPrint();
+    } else if (action === 'pick-slot' && state.printModal) {
+      const slotId = act.getAttribute('data-slot');
+      const pm = state.printModal;
+      const visibleTools = pm.showAllTools ? (pm.allFileTools || []) : (pm.fileTools || []);
+      const targetKey = pm.activeToolKey || (visibleTools[0] && visibleTools[0].tool);
+      if (slotId && targetKey) {
+        pm.mappings[targetKey] = slotId;
+        renderModal();
+      }
+    } else if (action === 'select-print-tool' && state.printModal) {
+      const toolKey = act.getAttribute('data-tool');
+      if (toolKey) {
+        state.printModal.activeToolKey = toolKey;
+        renderModal();
+      }
+    } else if (action === 'toggle-all-tools' && state.printModal) {
+      state.printModal.showAllTools = !state.printModal.showAllTools;
+      const nextTools = state.printModal.showAllTools ? (state.printModal.allFileTools || []) : (state.printModal.fileTools || []);
+      if (nextTools.length > 0) {
+        state.printModal.activeToolKey = nextTools[0].tool;
+      }
+      renderModal();
     }
   }
 
@@ -3690,14 +4337,9 @@
     if (state.printModal) {
       if (field === 'printFile') {
         selectPrintFile(ev.target.value);
-      } else if (field === 'mapTool') {
-        const tool = ev.target.getAttribute('data-tool');
-        if (tool) state.printModal.mappings[tool] = ev.target.value;
-        renderModal();
-      } else if (field === 'useCfs') {
-        state.printModal.useCfs = !!ev.target.checked;
       } else if (field === 'autoLevel') {
         state.printModal.autoLevel = !!ev.target.checked;
+        renderModal();
       }
       return;
     }

@@ -123,7 +123,7 @@
         return ['box', 'print_stats', 'display_status', 'virtual_sdcard', 'extruder', 'heater_bed', 'heater_generic chamber_heater', 'gcode_move'];
       },
       async getGcodeHelp() {
-        return { BOX_QUIT_MATERIAL: '', CR_BOX_EXTRUDE: '', BOX_INFO_REFRESH: '', BOX_ERROR_CLEAR: '', BOX_NOZZLE_CLEAN: '', BOX_CUT_MATERIAL: '', BOX_GO_TO_EXTRUDE_POS: '', BOX_SET_BOX_MODE: '', SET_BOX_MAP: '', BED_MESH_CALIBRATE: '', SHAPER_CALIBRATE: '', M141: '' };
+        return { BOX_QUIT_MATERIAL: '', CR_BOX_EXTRUDE: '', BOX_INFO_REFRESH: '', BOX_ERROR_CLEAR: '', BOX_NOZZLE_CLEAN: '', BOX_CUT_MATERIAL: '', BOX_GO_TO_EXTRUDE_POS: '', BOX_ENABLE_CFS_PRINT: '', BOX_MODIFY_TN: '', BED_MESH_CALIBRATE: '', BED_MESH_CALIBRATE_START_PRINT: '', SHAPER_CALIBRATE: '', M141: '' };
       },
       async getDb() { return JSON.parse(JSON.stringify(MOCK_DB)); },
       setDb(k, v) { MOCK_DB[k] = JSON.parse(JSON.stringify(v)); logWire('Moonraker DB SAVE (' + k + ')'); },
@@ -133,8 +133,8 @@
       async deleteTimelapse(name) { MOCK_TIMELAPSES = MOCK_TIMELAPSES.filter((t) => t.filename !== name); logWire('DELETE /server/k2/timelapses?filename=' + name); },
       async listGcodes() {
         return [
+          { path: 'functional_bracket_PETG.gcode', size: 3210000, modified: Date.now() / 1000 - 600 },
           { path: 'multicolor_dragon_PETG_PLA.gcode', size: 14230000, modified: Date.now() / 1000 - 1200 },
-          { path: 'functional_bracket_PETG.gcode', size: 3210000, modified: Date.now() / 1000 - 7200 },
           { path: 'benchy_HyperPLA.gcode', size: 1850000, modified: Date.now() / 1000 - 86400 }
         ];
       },
@@ -146,18 +146,34 @@
             slicer_version: '6.0.2',
             estimated_time: 7440,
             layer_count: 180,
-            filament_type: ['PETG', 'PLA'],
-            filament_colors: ['#000000', '#ffffff'],
+            filament_type: 'PETG;PLA;PLA;PLA',
+            filament_colors: ['#000000', '#ffffff', '#e53935', '#1e88e5'],
+            filament_weights: [42.5, 18.2, 0, 0],
             thumbnails: [{ width: 300, height: 300, size: 6040, relative_path: sampleThumb }]
+          };
+        }
+        if (file.indexOf('PETG') !== -1) {
+          // Simulates Creality Print project with 5 filament slots configured (T0-T3 PLA, T4 PETG)
+          // where only T4 (PETG) is actually used in the sliced part.
+          return {
+            slicer: 'Creality Print',
+            slicer_version: '6.0.2',
+            estimated_time: 3120,
+            layer_count: 94,
+            filament_type: 'PLA;PLA;PLA;PLA;PETG',
+            filament_colors: ['#ffffff', '#e53935', '#1e88e5', '#43a047', '#000000'],
+            filament_weights: [0, 0, 0, 0, 36.8],
+            thumbnails: [{ width: 96, height: 96, size: 1976, relative_path: sampleThumb }]
           };
         }
         return {
           slicer: 'Creality Print',
           slicer_version: '6.0.2',
-          estimated_time: 3120,
-          layer_count: 94,
-          filament_type: ['PETG'],
-          filament_colors: ['#000000'],
+          estimated_time: 1860,
+          layer_count: 120,
+          filament_type: ['PLA'],
+          filament_colors: ['#ffffff'],
+          filament_weight_total: 12.4,
           thumbnails: [{ width: 96, height: 96, size: 1976, relative_path: sampleThumb }]
         };
       },
