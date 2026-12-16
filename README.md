@@ -88,8 +88,5 @@ sh deploy-from-pc.sh <your-k2-ip>
 ```
 > `deploy-from-pc.sh` uses `scp -O` (legacy SCP) because K2 Plus Dropbear does not include `sftp-server`.
 
-## Offline Preview
-Open `demo.html` directly in any browser to test all CFS, Print Launcher, Preheat/Tools, Timelapse, Error Decoder, and Health features interactively with simulated Moonraker & Port `9999` responses.
-
 ## Firmware Updates
 K2 Plus OTA updates replace `/usr/share/fluidd/` (or switch A/B rootfs). After a firmware update, simply re-run the one-line install command above.
