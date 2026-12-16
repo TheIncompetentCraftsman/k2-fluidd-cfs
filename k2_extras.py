@@ -1,6 +1,6 @@
-# K2 Plus Fluidd Extras — Standalone Moonraker Component
+# K2 Series (K2 / K2 Pro / K2 Plus) Fluidd Extras — Standalone Moonraker Component
 #
-# Provides lightweight, on-demand endpoints for K2 Plus Fluidd enhancements:
+# Provides lightweight, on-demand endpoints for K2 series Fluidd enhancements:
 #   - GET    /server/k2/disk                 -> Live /mnt/UDISK storage usage
 #   - GET    /server/k2/timelapses           -> List Creality K2 recorded timelapse videos
 #   - DELETE /server/k2/timelapses?filename=<name> -> Delete a timelapse video
@@ -54,6 +54,7 @@ class K2Extras:
         )
         self._nozzle_lock = asyncio.Lock()
         self._nozzle_managed: bool = False
+        self._nozzle_supported: Optional[bool] = None
         self._nozzle_last_activity: float = 0.0
         self._nozzle_watchdog_task: Optional[asyncio.Task] = None
 
@@ -317,7 +318,7 @@ class K2Extras:
         return result
 
     # ------------------------------------------------------------------
-    # Nozzle Camera (Creality K2 Plus USB sub-camera + ai_capture)
+    # Nozzle Camera (Creality K2 Pro / K2 Plus USB sub-camera + ai_capture)
     # ------------------------------------------------------------------
     def _find_nozzle_device(self) -> Optional[str]:
         matches = sorted(glob.glob("/dev/v4l/by-id/sub-video*"))
@@ -353,7 +354,8 @@ class K2Extras:
             self._nozzle_managed = False
             self._cancel_nozzle_watchdog()
         return {
-            "available": os.path.isfile(self.nozzle_capture_bin),
+            "available": (self._nozzle_supported is not False)
+            and os.path.isfile(self.nozzle_capture_bin),
             "device": dev,
             "powered": powered,
             "ready": ready,
@@ -418,9 +420,22 @@ class K2Extras:
                 self._nozzle_watchdog_task = None
 
     async def _ensure_nozzle_powered_on(self) -> Dict[str, Any]:
+        if self._nozzle_supported is False or not os.path.isfile(self.nozzle_capture_bin):
+            raise self.server.error(
+                "Nozzle camera is not available on this printer", 404
+            )
         dev = self._find_nozzle_device()
         if dev is None:
-            await self._run_klipper_gcode("load_ai_nozzle_cam_power_on")
+            try:
+                await self._run_klipper_gcode("load_ai_nozzle_cam_power_on")
+            except Exception as err:
+                if "unknown command" in str(err).lower():
+                    self._nozzle_supported = False
+                    raise self.server.error(
+                        "Nozzle camera is not supported on this printer model", 404
+                    )
+                raise
+            self._nozzle_supported = True
             self._nozzle_managed = True
             self._arm_nozzle_watchdog()
         elif self._nozzle_managed:

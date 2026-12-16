@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>K2 Plus Camera</title>
+  <title>K2 Camera</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     html, body {
@@ -700,7 +700,8 @@
             if (myToken !== nozzleToken || camMode !== 'nozzle') return;
             if (err && err.name === 'AbortError') return;
             if (err && err.status === 404) {
-              setOverlay('error', 'Nozzle camera backend not available', 'Install/update k2_extras.py to enable Nozzle Cam.', 'Back to Chamber');
+              var msg404 = (err && err.message) || 'Install/update k2_extras.py to enable Nozzle Cam.';
+              setOverlay('error', 'Nozzle camera unavailable', msg404, 'Back to Chamber');
               return;
             }
             if (err && err.status === 409) {
@@ -762,7 +763,11 @@
             if (myToken !== nozzleToken || camMode !== 'nozzle') return;
             if (err && err.name === 'AbortError') return;
             if (err && err.status === 404) {
-              setOverlay('error', 'Nozzle camera backend not installed', 'Re-run install.sh to update k2_extras.py on your K2 Plus.', 'Back to Chamber');
+              var errMsg = (err && err.message) || 'Re-run install.sh to update k2_extras.py on your printer.';
+              if (/not supported|not available/i.test(errMsg)) {
+                btnMode.style.display = 'none';
+              }
+              setOverlay('error', 'Nozzle camera unavailable', errMsg, 'Back to Chamber');
             } else {
               setOverlay('error', 'Nozzle camera unavailable', (err && err.message) || 'Could not power on nozzle camera', 'Retry');
             }
@@ -1230,8 +1235,29 @@
       window.addEventListener('pagehide', onPageLeave);
       window.addEventListener('beforeunload', onPageLeave);
 
+      function checkNozzleAvailability() {
+        if (camMode === 'nozzle') return;
+        fetch('/server/k2/nozzle-cam/status', { cache: 'no-store' })
+          .then(function (r) {
+            if (!r.ok) {
+              if (r.status === 404) btnMode.style.display = 'none';
+              return null;
+            }
+            return r.json();
+          })
+          .then(function (data) {
+            if (!data) return;
+            var res = (data && data.result) ? data.result : data;
+            if (res && res.available === false) {
+              btnMode.style.display = 'none';
+            }
+          })
+          .catch(function () {});
+      }
+
       updateModeUi();
       renderHud();
+      checkNozzleAvailability();
       detectChamberObj().then(function () {
         if (!document.hidden && hudEnabled) startHudPolling();
       });

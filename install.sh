@@ -1,8 +1,8 @@
 #!/bin/sh
-# K2 Plus Fluidd CFS Card + Native Camera Fix Installer / Uninstaller
-# Compatible with OpenWrt / BusyBox /bin/ash on Creality K2 Plus.
+# K2 Series (K2 / K2 Pro / K2 Plus) Fluidd CFS Card + Native Camera Fix Installer / Uninstaller
+# Compatible with OpenWrt / BusyBox /bin/ash on Creality K2, K2 Pro, and K2 Plus.
 #
-# One-line install directly from GitHub on your K2 Plus (via SSH as root):
+# One-line install directly from GitHub on your K2 printer (via SSH as root):
 #   python3 -c "import urllib.request,ssl; print(urllib.request.urlopen('https://raw.githubusercontent.com/TheIncompetentCraftsman/k2-fluidd-cfs/main/install.sh',context=ssl._create_unverified_context()).read().decode())" | sh
 #
 # One-line uninstall:
@@ -16,6 +16,7 @@
 # Optional environment variables:
 #   FLUIDD_DIR=/usr/share/fluidd
 #   MOONRAKER_DIR=/usr/share/moonraker
+#   MOONRAKER_CONF=/usr/share/moonraker/moonraker.conf
 #   SKIP_CAMERA=1                 # Skip Fluidd native camera fix
 #   SKIP_THUMBNAILS=1             # Skip Moonraker Creality thumbnail fix
 #   CAMERA_ONLY=1                 # Same as --camera-only
@@ -42,8 +43,20 @@ WEBCAM_PY_BAK="$MOONRAKER_DIR/components/webcam.py.cfs-bak"
 METADATA_PY="$MOONRAKER_DIR/components/file_manager/metadata.py"
 METADATA_PY_BAK="$MOONRAKER_DIR/components/file_manager/metadata.py.cfs-bak"
 EXTRAS_PY="$MOONRAKER_DIR/components/k2_extras.py"
-MOONRAKER_CONF="$MOONRAKER_DIR/moonraker.conf"
-MOONRAKER_CONF_BAK="$MOONRAKER_DIR/moonraker.conf.cfs-bak"
+if [ -z "${MOONRAKER_CONF:-}" ]; then
+  if [ -f "$MOONRAKER_DIR/moonraker.conf" ]; then
+    MOONRAKER_CONF="$MOONRAKER_DIR/moonraker.conf"
+  elif [ -f "/mnt/UDISK/printer_data/config/moonraker.conf" ]; then
+    MOONRAKER_CONF="/mnt/UDISK/printer_data/config/moonraker.conf"
+  elif [ -f "/usr/data/printer_data/config/moonraker.conf" ]; then
+    MOONRAKER_CONF="/usr/data/printer_data/config/moonraker.conf"
+  elif [ -f "/usr/data/moonraker/moonraker.conf" ]; then
+    MOONRAKER_CONF="/usr/data/moonraker/moonraker.conf"
+  else
+    MOONRAKER_CONF="$MOONRAKER_DIR/moonraker.conf"
+  fi
+fi
+MOONRAKER_CONF_BAK="${MOONRAKER_CONF}.cfs-bak"
 TIMELAPSE_SRC_DIR="/mnt/UDISK/creality/userdata/delay_image/video"
 
 ACTION="install"
@@ -129,7 +142,7 @@ if [ ! -f "$INDEX_HTML" ]; then
 fi
 
 if [ "$ACTION" = "uninstall" ]; then
-  echo "Uninstalling K2 Plus Fluidd CFS Card & Camera Fix from $FLUIDD_DIR ..."
+  echo "Uninstalling K2 Series Fluidd CFS Card & Camera Fix from $FLUIDD_DIR ..."
   if [ -f "$BACKUP_HTML" ]; then
     cp "$BACKUP_HTML" "$INDEX_HTML"
     rm -f "$BACKUP_HTML"
@@ -199,7 +212,7 @@ fi
 if [ "${CAMERA_ONLY:-0}" != "1" ]; then
   SRC_JS="$(resolve_asset 'cfs-card.js' '__K2_CFS_CARD_LOADED__')"
 
-  echo "Installing K2 Plus Fluidd CFS Card into $FLUIDD_DIR ..."
+  echo "Installing K2 Series Fluidd CFS Card into $FLUIDD_DIR ..."
 
   # 1. Preserve original index.html once
   if [ ! -f "$BACKUP_HTML" ]; then
@@ -332,6 +345,7 @@ if [ "${SKIP_CAMERA:-0}" != "1" ]; then
 
   # 2a. Patch Moonraker webcam.py so Fluidd receives uid, enabled, aspect_ratio,
   #     target_fps_idle, icon, and extra_data (and supports uid-based CRUD).
+  WEBCAM_PATCH_OK=1
   if [ -f "$WEBCAM_PY" ]; then
     PYTHON_BIN=""
     if [ -x "/usr/share/moonraker-env/bin/python" ]; then
@@ -653,8 +667,12 @@ PYCAM
       if [ "$PATCH_RC" = "10" ]; then
         MR_NEEDS_RESTART=1
       elif [ "$PATCH_RC" != "0" ]; then
-        echo "Error: failed to patch $WEBCAM_PY (exit $PATCH_RC)." >&2
-        exit 1
+        WEBCAM_PATCH_OK=0
+        echo "  Warning: failed to patch $WEBCAM_PY (exit $PATCH_RC); backup restored." >&2
+        if [ "${CAMERA_ONLY:-0}" = "1" ]; then
+          exit 1
+        fi
+        echo "  Skipping [webcam K2Camera] moonraker.conf section and continuing remaining install steps." >&2
       fi
     else
       echo "  Warning: Python not found; skipping $WEBCAM_PY patch." >&2
@@ -664,7 +682,7 @@ PYCAM
   fi
 
   # 2b. Add [webcam K2Camera] section to moonraker.conf (idempotent)
-  if [ -f "$MOONRAKER_CONF" ]; then
+  if [ "$WEBCAM_PATCH_OK" = "1" ] && [ -f "$MOONRAKER_CONF" ]; then
     if [ ! -f "$MOONRAKER_CONF_BAK" ]; then
       cp "$MOONRAKER_CONF" "$MOONRAKER_CONF_BAK"
       echo "  Backed up $MOONRAKER_CONF -> $MOONRAKER_CONF_BAK"
@@ -714,7 +732,7 @@ CAMCONF
       echo "  Added [webcam K2Camera] to $MOONRAKER_CONF (?v=${CACHE_VER})"
       MR_NEEDS_RESTART=1
     fi
-  else
+  elif [ "$WEBCAM_PATCH_OK" = "1" ]; then
     echo "  Note: $MOONRAKER_CONF not found; skipping moonraker.conf update."
   fi
 fi

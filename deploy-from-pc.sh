@@ -1,6 +1,6 @@
 #!/bin/sh
-# Deploy the K2 Plus Fluidd CFS Card & Native Camera Fix from your computer to your K2 Plus via SSH.
-# Uses `scp -O` (legacy SCP) because K2 Plus Dropbear does not include sftp-server.
+# Deploy the K2 Series (K2 / K2 Pro / K2 Plus) Fluidd CFS Card & Native Camera Fix from your computer via SSH.
+# Uses `scp -O` (legacy SCP) because K2 series Dropbear does not include sftp-server.
 #
 # Usage:
 #   sh deploy-from-pc.sh <k2-printer-ip>

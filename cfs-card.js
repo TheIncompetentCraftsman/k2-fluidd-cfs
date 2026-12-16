@@ -1,5 +1,5 @@
 /**
- * K2 Plus CFS & AI/Calibration Dashboard Cards for Fluidd (v2.0)
+ * K2 Series (K2 / K2 Pro / K2 Plus) CFS & AI/Calibration Dashboard Cards for Fluidd (v2.0)
  *
  * Self-contained drop-in script for /usr/share/fluidd/cfs-card.js
  * Renders TWO native Fluidd-styled dashboard cards:
@@ -199,6 +199,11 @@
     error: null,
     gcodeHelp: null,
     printerObjects: [],
+    printerModel: 'K2',
+    printerModelFromWs: false,
+    axisMin: null,
+    axisMax: null,
+    maxExtruderTemp: null,
 
     // Creality Port 9999 WebSocket
     c9999Connected: false,
@@ -354,6 +359,55 @@
     return st === 'printing' || st === 'paused';
   }
 
+  function normalizePrinterModel(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    if (/k2[\s_-]*plus/i.test(s)) return 'K2 Plus';
+    if (/k2[\s_-]*pro/i.test(s)) return 'K2 Pro';
+    if (/\bk2\b/i.test(s)) return 'K2';
+    return s.replace(/^creality[\s_-]+/i, '').trim() || 'K2';
+  }
+
+  function inferModelFromAxisMax(axisMax) {
+    if (!Array.isArray(axisMax) || axisMax.length < 2) return null;
+    const x = Number(axisMax[0]);
+    if (!Number.isFinite(x) || x <= 0) return null;
+    if (x >= 340) return 'K2 Plus';
+    if (x >= 290) return 'K2 Pro';
+    return 'K2';
+  }
+
+  function hasChamberHeater() {
+    if (state.chamberObj && state.chamberObj.indexOf('heater_generic ') === 0) {
+      return true;
+    }
+    if (state.printerObjects.length === 0 && hasCommand('M141') === true) {
+      return true;
+    }
+    return false;
+  }
+
+  function getMaxPurgeTemp() {
+    if (Number.isFinite(state.maxExtruderTemp) && state.maxExtruderTemp > 0) {
+      // Klipper max_temp often includes a 10°C safety margin above rated hotend max (e.g. 310 for 300°C, 360 for 350°C)
+      if (state.maxExtruderTemp <= 315) return Math.max(240, Math.min(300, Math.floor(state.maxExtruderTemp)));
+      return Math.min(320, Math.floor(state.maxExtruderTemp));
+    }
+    return state.printerModel === 'K2 Plus' ? 320 : 300;
+  }
+
+  function getMaintenanceParkCoords() {
+    const minX = Array.isArray(state.axisMin) && Number.isFinite(Number(state.axisMin[0])) ? Number(state.axisMin[0]) : 0;
+    const minY = Array.isArray(state.axisMin) && Number.isFinite(Number(state.axisMin[1])) ? Number(state.axisMin[1]) : 0;
+    const maxX = Array.isArray(state.axisMax) && Number.isFinite(Number(state.axisMax[0])) ? Number(state.axisMax[0]) : null;
+    const maxY = Array.isArray(state.axisMax) && Number.isFinite(Number(state.axisMax[1])) ? Number(state.axisMax[1]) : null;
+    const maxZ = Array.isArray(state.axisMax) && Number.isFinite(Number(state.axisMax[2])) ? Number(state.axisMax[2]) : null;
+    const x = maxX != null && maxX > minX ? Math.round((minX + maxX) / 2) : 130;
+    const y = maxY != null && maxY > minY ? Math.max(Math.ceil(minY + 10), Math.min(40, Math.round(maxY * 0.15))) : 40;
+    const z = maxZ != null && maxZ > 20 ? Math.min(150, Math.round(maxZ * 0.5)) : 130;
+    return { x: x, y: y, z: z };
+  }
+
   function hasCommand(cmdName) {
     if (!state.gcodeHelp) return null;
     return Object.prototype.hasOwnProperty.call(state.gcodeHelp, cmdName.toUpperCase());
@@ -485,6 +539,7 @@
       return;
     }
     const st = String(state.printState || '').toLowerCase();
+    const modelTag = state.printerModel || 'K2';
     if (st === 'printing') {
       const pct = Math.max(0, Math.min(100, Math.round((Number(state.printProgress) || 0) * 100)));
       let eta = '';
@@ -492,13 +547,13 @@
         const rem = (state.printDuration / state.printProgress) - state.printDuration;
         if (rem > 0 && rem < 86400 * 7) eta = ' · ' + fmtDuration(rem);
       }
-      document.title = pct + '%' + eta + ' • K2 Plus';
+      document.title = pct + '%' + eta + ' • ' + modelTag;
     } else if (st === 'paused') {
-      document.title = '⚠ PAUSED • K2 Plus';
+      document.title = '⚠ PAUSED • ' + modelTag;
     } else if (st === 'error') {
-      document.title = '✖ ERROR • K2 Plus';
+      document.title = '✖ ERROR • ' + modelTag;
     } else if (st === 'complete') {
-      document.title = '✓ Done • K2 Plus';
+      document.title = '✓ Done • ' + modelTag;
     } else {
       document.title = ORIG_DOC_TITLE;
     }
@@ -649,6 +704,56 @@
         return;
       }
     }
+  }
+
+  async function fetchPrinterCapabilities() {
+    const mock = getMockBridge();
+    if (mock && typeof mock.getCapabilities === 'function') {
+      const caps = await mock.getCapabilities();
+      if (caps) {
+        if (Array.isArray(caps.axisMin)) state.axisMin = caps.axisMin;
+        if (Array.isArray(caps.axisMax)) state.axisMax = caps.axisMax;
+        if (Number.isFinite(Number(caps.maxExtruderTemp))) state.maxExtruderTemp = Number(caps.maxExtruderTemp);
+        if (caps.model) {
+          state.printerModel = normalizePrinterModel(caps.model) || state.printerModel;
+        }
+      }
+      return;
+    }
+    const base = state.apiBase != null ? state.apiBase : '';
+    try {
+      const res = await fetch(base + '/printer/objects/query?toolhead=axis_minimum,axis_maximum', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        const th = data && data.result && data.result.status && data.result.status.toolhead;
+        if (th && typeof th === 'object') {
+          if (Array.isArray(th.axis_minimum)) state.axisMin = th.axis_minimum;
+          if (Array.isArray(th.axis_maximum)) {
+            state.axisMax = th.axis_maximum;
+            if (!state.printerModelFromWs) {
+              const inferred = inferModelFromAxisMax(th.axis_maximum);
+              if (inferred) state.printerModel = inferred;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      const res = await fetch(base + '/printer/objects/query?configfile=settings', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        const settings = data && data.result && data.result.status && data.result.status.configfile && data.result.status.configfile.settings;
+        const ext = settings && settings.extruder;
+        if (ext && Number.isFinite(Number(ext.max_temp))) {
+          state.maxExtruderTemp = Number(ext.max_temp);
+          const cap = getMaxPurgeTemp();
+          if (state.purgeTemp > cap) {
+            state.purgeTemp = cap;
+            writePref('purge_temp', state.purgeTemp);
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   async function fetchDiskUsage() {
@@ -1296,6 +1401,14 @@
     if (isTickOnly) return;
     pushC9999Log('←', msg);
 
+    if (msg.model || msg.modelName) {
+      const norm = normalizePrinterModel(msg.model || msg.modelName);
+      if (norm) {
+        state.printerModel = norm;
+        state.printerModelFromWs = true;
+        updateTabTitle();
+      }
+    }
     if (msg.boxConfig && typeof msg.boxConfig === 'object') {
       state.boxConfig = Object.assign({}, state.boxConfig || {}, msg.boxConfig);
     }
@@ -3400,26 +3513,32 @@
   // Render Card 2: K2 Controls, Tools, Timelapses & Health Card
   // =========================================================================
   function buildChamberHeaterGcode(temp) {
+    if (!hasChamberHeater()) return null;
     const t = Math.max(0, Math.min(65, Math.round(Number(temp) || 0)));
     if (state.chamberObj && state.chamberObj.indexOf('heater_generic ') === 0) {
       const hName = state.chamberObj.slice('heater_generic '.length);
       return 'SET_HEATER_TEMPERATURE HEATER=' + hName + ' TARGET=' + t;
     }
-    if (hasCommand('M141') !== false) return 'M141 S' + t;
-    return 'SET_HEATER_TEMPERATURE HEATER=chamber_heater TARGET=' + t;
+    if (hasCommand('M141') === true) return 'M141 S' + t;
+    return null;
   }
 
   function startPreheatPreset(presetId) {
     const preset = PREHEAT_PRESETS.find(function (p) { return p.id === presetId; });
     if (!preset) return;
+    const chamberEnabled = hasChamberHeater();
+    const targetChamber = chamberEnabled ? preset.chamber : 0;
     const lines = ['M140 S' + preset.bed];
     if (preset.nozzle > 0) lines.push('M104 S' + preset.nozzle);
-    lines.push(buildChamberHeaterGcode(preset.chamber));
-    if (preset.soakMin > 0 || preset.chamber > 0) {
+    if (chamberEnabled) {
+      const chCmd = buildChamberHeaterGcode(targetChamber);
+      if (chCmd) lines.push(chCmd);
+    }
+    if (preset.soakMin > 0 || targetChamber > 0) {
       state.soakTimer = {
         label: preset.label,
         targetBed: preset.bed,
-        targetChamber: preset.chamber,
+        targetChamber: targetChamber,
         soakSec: preset.soakMin * 60,
         startedAt: Date.now(),
         reachedAt: null,
@@ -3580,14 +3699,20 @@
 
   function renderAiToolsTab(locked) {
     let html = '';
+    const chamberEnabled = hasChamberHeater();
+    const showChamber = !!(state.chamberObj || state.chamberTemp != null);
+    const maxPurgeTemp = getMaxPurgeTemp();
+    const displayPurgeTemp = Math.max(170, Math.min(maxPurgeTemp, Math.round(Number(state.purgeTemp) || 220)));
     const nTxt = state.extruderTemp != null ? Math.round(state.extruderTemp) + (state.extruderTarget > 0 ? ' / ' + Math.round(state.extruderTarget) : '') + '°C' : '—';
     const bTxt = state.bedTemp != null ? Math.round(state.bedTemp) + (state.bedTarget > 0 ? ' / ' + Math.round(state.bedTarget) : '') + '°C' : '—';
     const cTxt = state.chamberTemp != null ? Math.round(state.chamberTemp) + (state.chamberTarget > 0 ? ' / ' + Math.round(state.chamberTarget) : '') + '°C' : '—';
 
-    html += '<div class="cfs-temp-strip">';
+    html += '<div class="cfs-temp-strip"' + (showChamber ? '' : ' style="grid-template-columns:repeat(2,minmax(0,1fr));"') + '>';
     html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Nozzle</div><div class="cfs-temp-val">' + esc(nTxt) + '</div></div>';
     html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Bed</div><div class="cfs-temp-val">' + esc(bTxt) + '</div></div>';
-    html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Chamber</div><div class="cfs-temp-val">' + esc(cTxt) + '</div></div>';
+    if (showChamber) {
+      html += '  <div class="cfs-temp-box"><div class="cfs-temp-lbl">Chamber</div><div class="cfs-temp-val">' + esc(cTxt) + '</div></div>';
+    }
     html += '</div>';
 
     // Active Heat-Soak Status Banner
@@ -3610,12 +3735,15 @@
       html += '</div>';
     }
 
-    html += '<div class="cfs-sec-title">Material Preheat &amp; Chamber Heat-Soak</div>';
+    html += '<div class="cfs-sec-title">' + (chamberEnabled ? 'Material Preheat &amp; Chamber Heat-Soak' : 'Material Preheat &amp; Bed Heat-Soak') + '</div>';
     html += '<div class="cfs-preset-grid">';
     PREHEAT_PRESETS.forEach(function (p) {
+      const presetDesc = (!chamberEnabled && p.chamber > 0)
+        ? ('Bed ' + p.bed + '°C · Nozzle ' + p.nozzle + '°C' + (p.soakMin > 0 ? ' · ' + p.soakMin + 'm soak' : ''))
+        : p.desc;
       html += '<button class="cfs-preset-btn" data-action="preheat" data-preset="' + esc(p.id) + '" ' + (locked ? 'disabled' : '') + '>';
       html += '  <div class="cfs-preset-title">' + esc(p.label) + '</div>';
-      html += '  <div class="cfs-preset-desc">' + esc(p.desc) + '</div>';
+      html += '  <div class="cfs-preset-desc">' + esc(presetDesc) + '</div>';
       html += '</button>';
     });
     html += '</div>';
@@ -3627,7 +3755,7 @@
     html += '<div class="cfs-sec-title">Purge / Flush Filament (Waste Chute)</div>';
     html += '<div class="cfs-tool-row">';
     html += '  <label style="font-size:11px;color:var(--cfs-text-muted);">Temp °C</label>';
-    html += '  <input type="number" min="170" max="320" step="5" class="cfs-inline-input" data-ai-input="purgeTemp" value="' + esc(state.purgeTemp) + '" />';
+    html += '  <input type="number" min="170" max="' + esc(maxPurgeTemp) + '" step="5" class="cfs-inline-input" data-ai-input="purgeTemp" value="' + esc(displayPurgeTemp) + '" />';
     html += '  <label style="font-size:11px;color:var(--cfs-text-muted);">Length mm</label>';
     html += '  <input type="number" min="10" max="250" step="10" class="cfs-inline-input" data-ai-input="purgeLen" value="' + esc(state.purgeLen) + '" />';
     html += '  <button class="cfs-btn cfs-btn-sm cfs-btn-primary" data-action="tool-purge" ' + (locked ? 'disabled' : '') + '>Purge</button>';
@@ -4606,7 +4734,7 @@
     const key = ev.target && ev.target.getAttribute('data-ai-input');
     if (!key) return;
     if (key === 'purgeTemp') {
-      state.purgeTemp = Math.max(170, Math.min(320, Number(ev.target.value) || 220));
+      state.purgeTemp = Math.max(170, Math.min(getMaxPurgeTemp(), Number(ev.target.value) || 220));
       writePref('purge_temp', state.purgeTemp);
     } else if (key === 'purgeLen') {
       state.purgeLen = Math.max(10, Math.min(250, Number(ev.target.value) || 50));
@@ -4711,7 +4839,7 @@
         }
         break;
       case 'test-alert':
-        fireAlert('ok', 'K2 Plus Fluidd Alerts Active', 'You will be notified on print events and alerts.');
+        fireAlert('ok', (state.printerModel || 'K2') + ' Fluidd Alerts Active', 'You will be notified on print events and alerts.');
         showAiToast('info', 'Played test chime.');
         break;
       case 'alert-toggle': {
@@ -4735,12 +4863,15 @@
         state.soakTimer = null;
         renderAiCard();
         break;
-      case 'cooldown':
+      case 'cooldown': {
         state.soakTimer = null;
-        sendGcode('TURN_OFF_HEATERS\n' + buildChamberHeaterGcode(0), 'Cooldown All Heaters', { target: 'ai' });
+        const chOff = buildChamberHeaterGcode(0);
+        const coolScript = chOff ? ('TURN_OFF_HEATERS\n' + chOff) : 'TURN_OFF_HEATERS';
+        sendGcode(coolScript, 'Cooldown All Heaters', { target: 'ai' });
         break;
+      }
       case 'tool-purge': {
-        const t = Math.max(170, Math.min(320, Math.round(Number(state.purgeTemp) || 220)));
+        const t = Math.max(170, Math.min(getMaxPurgeTemp(), Math.round(Number(state.purgeTemp) || 220)));
         const len = Math.max(10, Math.min(250, Math.round(Number(state.purgeLen) || 50)));
         const lines = ['SAVE_GCODE_STATE NAME=k2_purge', 'M109 S' + t];
         if (hasCommand('BOX_GO_TO_EXTRUDE_POS')) lines.push('BOX_GO_TO_EXTRUDE_POS');
@@ -4763,10 +4894,11 @@
           const cmd = hasCommand('BOX_CUT_MATERIAL') ? 'BOX_CUT_MATERIAL' : 'CR_BOX_CUT';
           requestAiConfirm({ label: 'Cut Filament', detail: 'Moves toolhead to cutter block and runs ' + cmd + '.', gcode: cmd });
         } else if (m === 'park') {
+          const pk = getMaintenanceParkCoords();
           requestAiConfirm({
             label: 'Park for Maintenance',
-            detail: 'Homes if needed, then moves toolhead front-center (X175 Y40 Z150).',
-            gcode: 'G28\nG90\nG1 Z150 F1200\nG1 X175 Y40 F6000',
+            detail: 'Homes if needed, then moves toolhead front-center (X' + pk.x + ' Y' + pk.y + ' Z' + pk.z + ').',
+            gcode: 'G28\nG90\nG1 Z' + pk.z + ' F1200\nG1 X' + pk.x + ' Y' + pk.y + ' F6000',
           });
         } else if (m === 'mesh') {
           requestAiConfirm({ label: 'Auto Bed Mesh Calibration', detail: 'Runs G28 + BED_MESH_CALIBRATE.', gcode: 'G28\nBED_MESH_CALIBRATE' });
@@ -4970,6 +5102,10 @@
 
     await detectMoonrakerBase();
     await fetchPrinterObjectsList();
+    fetchPrinterCapabilities().then(function () {
+      updateTabTitle();
+      renderAiCard();
+    });
     loadDbState();
     loadOptionalMaterialsJson();
     fetchGcodeHelp();
