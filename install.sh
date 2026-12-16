@@ -748,8 +748,8 @@ path, bak = sys.argv[1], sys.argv[2]
 with open(path, "r", encoding="utf-8") as f:
     src = f.read()
 
-BEGIN_MARKER = "# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v2"
-END_MARKER = "# END K2-FLUIDD-THUMBNAIL-PATCH v2"
+BEGIN_MARKER = "# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v3"
+END_MARKER = "# END K2-FLUIDD-THUMBNAIL-PATCH v3"
 
 if BEGIN_MARKER in src and END_MARKER in src:
     print("  Moonraker metadata.py already patched for Creality thumbnails.")
@@ -764,7 +764,7 @@ src = re.sub(
 )
 
 PATCH_BLOCK = '''
-# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v2
+# BEGIN K2-FLUIDD-THUMBNAIL-PATCH v3
 def _k2_apply_thumbnail_patch():
     import base64 as _k2_b64
     import os as _k2_os
@@ -839,7 +839,7 @@ def _k2_apply_thumbnail_patch():
             _prusa.identify = classmethod(_k2_identify)
 
     _k2_begin_re = _k2_re.compile(
-        r"^;\\s*(thumbnail(?:_[A-Za-z0-9]+)?|png|jpg|jpeg)\\s+begin\\s+(\\d+)\\s*[xX*]\\s*(\\d+)\\s+(\\d+)",
+        r"^;\\s*(thumbnail(?:_[A-Za-z0-9]+)?|png|jpg|jpeg)\\s+begin\\s+(\\d+)\\s*(?:[xX*]|\\s)\\s*(\\d+)(?:\\s+(\\d+))?",
         _k2_re.IGNORECASE,
     )
     _k2_end_re = _k2_re.compile(
@@ -852,6 +852,8 @@ def _k2_apply_thumbnail_patch():
         _cur = None
         for _raw in text.splitlines():
             _s = _raw.strip()
+            if not _s:
+                continue
             if not _s.startswith(";"):
                 if _cur is not None:
                     _cur = None
@@ -891,9 +893,14 @@ def _k2_apply_thumbnail_patch():
 
         if not _blocks:
             try:
+                _fsize = _k2_os.path.getsize(_gcode_path)
                 with open(_gcode_path, "r", encoding="utf-8", errors="ignore") as _f:
                     _head = _f.read(2 * 1024 * 1024)
-                _blocks = _k2_scan_blocks(_head)
+                    _blocks = _k2_scan_blocks(_head)
+                    if not _blocks and _fsize > 2 * 1024 * 1024:
+                        _f.seek(max(0, _fsize - 512 * 1024))
+                        _tail = _f.read(512 * 1024)
+                        _blocks = _k2_scan_blocks(_tail)
             except OSError:
                 return None
 
@@ -988,6 +995,33 @@ def _k2_apply_thumbnail_patch():
 
         if _results:
             _results.sort(key=lambda item: (item["width"] * item["height"], item["size"]))
+            if _results[0]["width"] > 64 and _results[0]["height"] > 64:
+                try:
+                    import io as _k2_io
+                    from PIL import Image as _k2_Image
+                    _src_path = _k2_os.path.join(_gcode_dir, _results[-1]["relative_path"])
+                    with _k2_Image.open(_src_path) as _im:
+                        _im.thumbnail((32, 32))
+                        _sw, _sh = _im.size
+                        _buf = _k2_io.BytesIO()
+                        _im.save(_buf, format="PNG")
+                        _simg = _buf.getvalue()
+                    _sname = f"{_stem}-{_sw}x{_sh}.png"
+                    _spath = _k2_os.path.join(_thumb_dir, _sname)
+                    with open(_spath, "wb") as _out:
+                        _out.write(_simg)
+                    try:
+                        _k2_os.chmod(_spath, 0o644)
+                    except OSError:
+                        pass
+                    _results.insert(0, {
+                        "width": _sw,
+                        "height": _sh,
+                        "size": len(_simg),
+                        "relative_path": f".thumbs/{_sname}",
+                    })
+                except Exception:
+                    pass
             return _results
         return None
 
@@ -1027,8 +1061,40 @@ def _k2_apply_thumbnail_patch():
         _wrapped_parse_thumbnails._k2_patched = True
         cls.parse_thumbnails = _wrapped_parse_thumbnails
 
-    for _cls_name in ("BaseSlicer", "PrusaSlicer", "UnknownSlicer", "Cura"):
-        _k2_wrap_parse_thumbnails(globals().get(_cls_name))
+    def _k2_iter_slicer_classes():
+        _visited = set()
+        _base_cls = globals().get("BaseSlicer")
+        if _base_cls is not None:
+            _stack = [_base_cls]
+            while _stack:
+                _c = _stack.pop()
+                if _c in _visited:
+                    continue
+                _visited.add(_c)
+                yield _c
+                try:
+                    _stack.extend(_c.__subclasses__())
+                except Exception:
+                    pass
+        for _cls_name in (
+            "BaseSlicer",
+            "PrusaSlicer",
+            "UnknownSlicer",
+            "Cura",
+            "Slic3rPE",
+            "SuperSlicer",
+            "Simplify3D",
+            "IdeaMaker",
+            "KISSlicer",
+            "Slic3r",
+        ):
+            _c = globals().get(_cls_name)
+            if _c is not None and _c not in _visited:
+                _visited.add(_c)
+                yield _c
+
+    for _scls in _k2_iter_slicer_classes():
+        _k2_wrap_parse_thumbnails(_scls)
     _base = globals().get("BaseSlicer")
     if _base is not None and not hasattr(_base, "parse_thumbnails"):
         _base.parse_thumbnails = _k2_extract_thumbnails
@@ -1037,7 +1103,7 @@ try:
     _k2_apply_thumbnail_patch()
 except Exception:
     pass
-# END K2-FLUIDD-THUMBNAIL-PATCH v2
+# END K2-FLUIDD-THUMBNAIL-PATCH v3
 '''
 
 main_anchor = re.search(r'^if\s+__name__\s*==\s*[\'"]__main__[\'"]\s*:', src, flags=re.MULTILINE)

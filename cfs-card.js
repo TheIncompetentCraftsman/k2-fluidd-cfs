@@ -226,6 +226,7 @@
     timelapsePreview: null, // { filename, url }
     soakTimer: null,      // { label, targetChamber, soakSec, startedAt, reachedAt, notified }
     thumbScanBusy: false,
+    thumbScanProgress: null, // { done, total, updated }
     thumbScanStatus: null, // { total, scanned, updated, skipped }
     purgeTemp: readPref('purge_temp', 220),
     purgeLen: readPref('purge_len', 50),
@@ -711,6 +712,7 @@
   async function rescanGcodeThumbnails() {
     if (state.thumbScanBusy) return;
     state.thumbScanBusy = true;
+    state.thumbScanProgress = null;
     renderAiCard();
     const mock = getMockBridge();
     try {
@@ -726,8 +728,8 @@
       const listData = await listRes.json();
       const files = (Array.isArray(listData.result) ? listData.result : [])
         .filter(function (f) { return /\.(gcode|gco|g)$/i.test(f.path || ''); });
-      let scanned = 0;
-      let updated = 0;
+
+      const missing = [];
       for (let i = 0; i < files.length; i++) {
         const fp = files[i].path;
         try {
@@ -735,8 +737,43 @@
           const mData = mRes.ok ? await mRes.json() : null;
           const thumbs = mData && mData.result && mData.result.thumbnails;
           if (Array.isArray(thumbs) && thumbs.length > 0) continue;
+        } catch (_) {}
+        missing.push(fp);
+      }
+
+      if (missing.length === 0) {
+        state.thumbScanStatus = { total: files.length, scanned: 0, updated: 0 };
+        showAiToast('info', 'All ' + files.length + ' G-code file(s) already have thumbnails.');
+        return;
+      }
+
+      let scanned = 0;
+      let updated = 0;
+      let useNativeMetascan = false;
+      let endpointMissing = false;
+
+      for (let i = 0; i < missing.length; i++) {
+        const fp = missing[i];
+        state.thumbScanProgress = { done: i, total: missing.length, updated: updated };
+        renderAiCard();
+        try {
+          const enc = encodeURIComponent(fp);
+          let sRes;
+          if (!useNativeMetascan) {
+            sRes = await fetch(base + '/server/k2/metascan?filename=' + enc, { method: 'POST', cache: 'no-store' });
+            if (sRes.status === 404) {
+              useNativeMetascan = true;
+              sRes = await fetch(base + '/server/files/metascan?filename=' + enc, { method: 'POST', cache: 'no-store' });
+            }
+          } else {
+            sRes = await fetch(base + '/server/files/metascan?filename=' + enc, { method: 'POST', cache: 'no-store' });
+          }
+
+          if (sRes.status === 404) {
+            endpointMissing = true;
+            break;
+          }
           scanned++;
-          const sRes = await fetch(base + '/server/files/metascan?filename=' + encodeURIComponent(fp), { method: 'POST', cache: 'no-store' });
           if (sRes.ok) {
             const sData = await sRes.json();
             if (sData && sData.result && Array.isArray(sData.result.thumbnails) && sData.result.thumbnails.length > 0) {
@@ -744,19 +781,24 @@
             }
           }
         } catch (_) {}
+        if (i + 1 < missing.length) {
+          await new Promise(function (resolve) { setTimeout(resolve, 100); });
+        }
       }
+
       state.thumbScanStatus = { total: files.length, scanned: scanned, updated: updated };
-      if (updated > 0) {
-        showAiToast('success', 'Extracted thumbnails for ' + updated + ' of ' + scanned + ' scanned file(s). Refresh Jobs list if needed.');
-      } else if (scanned === 0) {
-        showAiToast('info', 'All ' + files.length + ' G-code file(s) already have thumbnails.');
+      if (endpointMissing) {
+        showAiToast('error', 'Metascan endpoint unavailable (HTTP 404). Re-run install.sh without --skip-extras and restart Moonraker.');
+      } else if (updated > 0) {
+        showAiToast('success', 'Extracted thumbnails for ' + updated + ' of ' + scanned + ' file(s). Refresh Jobs list if needed.');
       } else {
-        showAiToast('warn', 'Scanned ' + scanned + ' file(s), no new thumbnails found.');
+        showAiToast('warn', 'Scanned ' + scanned + ' file(s), no embedded thumbnails found.');
       }
     } catch (err) {
       showAiToast('error', 'Thumbnail rescan failed: ' + (err && err.message ? err.message : String(err)));
     } finally {
       state.thumbScanBusy = false;
+      state.thumbScanProgress = null;
       renderAiCard();
     }
   }
@@ -3224,13 +3266,19 @@
     html += '<div class="cfs-sec-title">G-code Thumbnails (Creality Slicer Fix)</div>';
     html += '<div class="cfs-tool-row" style="justify-content:space-between;">';
     let thumbNote = 'Re-extract missing Creality Print / Slicer thumbnails for Fluidd.';
-    if (state.thumbScanStatus) {
+    if (state.thumbScanBusy && state.thumbScanProgress) {
+      const p = state.thumbScanProgress;
+      thumbNote = 'Scanning ' + (p.done + 1) + ' of ' + p.total + ' (' + p.updated + ' updated)...';
+    } else if (state.thumbScanStatus) {
       const ts = state.thumbScanStatus;
       thumbNote = 'Last scan: ' + (ts.updated || 0) + ' updated (' + (ts.total || 0) + ' total G-code' + ((ts.total || 0) === 1 ? '' : 's') + ').';
     }
     html += '  <span style="font-size:11.5px;color:var(--cfs-text-muted);">' + esc(thumbNote) + '</span>';
+    const scanBtnLabel = state.thumbScanBusy
+      ? (state.thumbScanProgress ? ('Scanning ' + (state.thumbScanProgress.done + 1) + '/' + state.thumbScanProgress.total + '...') : 'Scanning...')
+      : 'Rescan Thumbnails';
     html += '  <button class="cfs-btn cfs-btn-sm" data-action="rescan-thumbs" ' + (state.thumbScanBusy ? 'disabled' : '') + '>' +
-      (state.thumbScanBusy ? 'Scanning...' : 'Rescan Thumbnails') + '</button>';
+      esc(scanBtnLabel) + '</button>';
     html += '</div>';
 
     // 2. K2 / CFS Error Code Decoder
